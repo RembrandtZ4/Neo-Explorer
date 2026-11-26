@@ -26,7 +26,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComb
 
 APP_NAME = "Neo Explorer"
 APP_ID = "neoexplorer"
-VERSION = "1.1.0"
+VERSION = "1.1.1"
 
 LOCALE = QLocale(QLocale.German, QLocale.Germany)
 MIME_DB = QMimeDatabase()
@@ -202,6 +202,95 @@ def run_detached(cmd):
         return True
     except FileNotFoundError:
         return False
+
+
+KIOCLIENT = shutil.which("kioclient") or shutil.which("kioclient6") or shutil.which("kioclient5")
+AUTH_ERRORS = ("nicht erlaubt", "not permitted", "Berechtigung", "ermission denied", "verweigert", "ccess denied",
+               "Anmeldung", "login", "authentif", "uthentication")
+
+
+def kio(*args):
+    return [KIOCLIENT or "kioclient", *args]
+
+
+def desktop_apps_for(path):
+    """Programme, die laut .desktop-Dateien diesen Dateityp öffnen können (für „Öffnen mit“)."""
+    mt = MIME_DB.mimeTypeForFile(path)
+    wanted = [mt.name(), *mt.allAncestors()]
+    dirs = [Path(QStandardPaths.writableLocation(QStandardPaths.GenericDataLocation)) / "applications"]
+    dirs += [Path(d) / "applications" for d in os.environ.get("XDG_DATA_DIRS", "/usr/local/share:/usr/share").split(":") if d]
+    found, seen = [], set()
+    for d in dirs:
+        if not d.is_dir():
+            continue
+        for f in sorted(d.glob("*.desktop")):
+            if f.name in seen:
+                continue
+            seen.add(f.name)
+            entry, section = {}, None
+            try:
+                for line in f.read_text(errors="replace").splitlines():
+                    line = line.strip()
+                    if line.startswith("["):
+                        section = line
+                        continue
+                    if section == "[Desktop Entry]" and "=" in line:
+                        k, v = line.split("=", 1)
+                        entry.setdefault(k.strip(), v.strip())
+            except OSError:
+                continue
+            if entry.get("NoDisplay") == "true" or entry.get("Hidden") == "true" or not entry.get("Exec"):
+                continue
+            types = [t for t in entry.get("MimeType", "").split(";") if t]
+            rank = min((wanted.index(t) for t in types if t in wanted), default=None)
+            if rank is None:
+                continue
+            name = entry.get("Name[de]") or entry.get("Name") or f.stem
+            found.append((rank, name.lower(), name, entry.get("Icon", ""), entry["Exec"], f.name))
+    found.sort()
+    return [(name, icon, exe, fid) for _r, _n, name, icon, exe, fid in found]
+
+
+def launch_desktop_exec(exe, path):
+    import shlex
+    try:
+        parts = shlex.split(exe)
+    except ValueError:
+        parts = exe.split()
+    url = QUrl.fromLocalFile(path).toString()
+    out, used = [], False
+    for part in parts:
+        if part in ("%f", "%F"):
+            out.append(path)
+            used = True
+        elif part in ("%u", "%U"):
+            out.append(url)
+            used = True
+        elif part in ("%i", "%c", "%k"):
+            continue
+        else:
+            out.append(part.replace("%%", "%"))
+    if not used:
+        out.append(path)
+    return run_detached(out)
+
+
+class Runner(QThread):
+    """Befehl im Hintergrund ausführen, ohne die Oberfläche zu blockieren."""
+    done = Signal(int, str, str)
+
+    def __init__(self, cmd, parent=None, timeout=300):
+        super().__init__(parent)
+        self.cmd, self.timeout = cmd, timeout
+
+    def run(self):
+        try:
+            r = subprocess.run(self.cmd, capture_output=True, text=True, timeout=self.timeout)
+            self.done.emit(r.returncode, r.stdout, r.stderr)
+        except FileNotFoundError:
+            self.done.emit(127, "", f"{self.cmd[0]} wurde nicht gefunden.")
+        except subprocess.TimeoutExpired:
+            self.done.emit(124, "", "Zeitüberschreitung.")
 
 
 def kiofuse_match(path):
@@ -1684,8 +1773,9 @@ class Explorer(QMainWindow):
         run_detached([sys.executable, os.path.abspath(__file__), path])
 
     # ── Netzwerk ──
-    def connect_network(self, url, new_tab=False):
+    def connect_network(self, url, new_tab=False, retried=False):
         url = url.strip()
+        self._net_retried = retried
         self.status.setText(f"Verbinde mit {url} …")
         QApplication.setOverrideCursor(Qt.BusyCursor)
         job = NetMount(url, self)
@@ -1696,6 +1786,17 @@ class Explorer(QMainWindow):
 
     def _network_ready(self, url, path, error, new_tab):
         QApplication.restoreOverrideCursor()
+        if (error and not self._net_retried and KIOCLIENT
+                and any(a.lower() in error.lower() for a in AUTH_ERRORS)):
+            # kio-fuse läuft im Hintergrund und kann selbst nicht nach dem Passwort fragen.
+            # kioclient zeigt das normale KDE-Anmeldefenster; danach kennt KDE die Zugangsdaten.
+            self.status.setText(f"Anmeldung bei {url} …")
+            job = Runner(kio("ls", url), self)
+            job.done.connect(lambda code, out, err, u=url, nt=new_tab: self._login_done(u, nt, code, err))
+            job.finished.connect(lambda: self.mounts.remove(job) if job in self.mounts else None)
+            self.mounts.append(job)
+            job.start()
+            return
         if error or not path:
             self.update_status()
             QMessageBox.warning(self, APP_NAME, f"Verbindung zu „{url}“ fehlgeschlagen.\n\n{error}")
@@ -1704,6 +1805,16 @@ class Explorer(QMainWindow):
             self.add_tab(path)
         else:
             self.navigate(path)
+
+    def _login_done(self, url, new_tab, code, err):
+        if code == 0:
+            self.connect_network(url, new_tab, retried=True)
+            return
+        self.update_status()
+        hint = ("\n\nTipps:\n• Benutzernamen mit angeben: smb://BENUTZER@server/freigabe\n"
+                "• Auf dem Raspberry Pi muss der Benutzer ein Samba-Passwort haben: sudo smbpasswd -a BENUTZER\n"
+                "• Im Anmeldefenster „Passwort merken“ anhaken")
+        QMessageBox.warning(self, APP_NAME, f"Anmeldung bei „{url}“ fehlgeschlagen.\n\n{(err or '').strip()}{hint}")
 
     def add_network_place(self):
         dlg = NetDialog(self)
@@ -1850,8 +1961,8 @@ class Explorer(QMainWindow):
                     QDesktopServices.openUrl(QUrl.fromLocalFile(p))
 
     def open_with(self, path):
-        if not run_detached(["kioclient6", "openwith", QUrl.fromLocalFile(path).toString()]):
-            QMessageBox.information(self, APP_NAME, "„Öffnen mit“ braucht kioclient6 (Paket kde-cli-tools).")
+        if not run_detached(kio("exec", QUrl.fromLocalFile(path).toString())):
+            QDesktopServices.openUrl(QUrl.fromLocalFile(path))
 
     def open_terminal(self, path=None):
         path = path if isinstance(path, str) else self.current
@@ -1864,7 +1975,7 @@ class Explorer(QMainWindow):
 
     def properties(self, paths=None):
         paths = paths if isinstance(paths, list) else (self.selected_paths() or [self.current])
-        if not run_detached(["kioclient6", "openProperties", *[QUrl.fromLocalFile(p).toString() for p in paths]]):
+        if not run_detached(kio("openProperties", *[QUrl.fromLocalFile(p).toString() for p in paths])):
             p = paths[0]
             st = os.stat(p)
             QMessageBox.information(self, "Eigenschaften",
@@ -2056,7 +2167,7 @@ class Explorer(QMainWindow):
                                     QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes) != QMessageBox.Yes:
                 return
         urls = [QUrl.fromLocalFile(p).toString() for p in paths]
-        for cmd in (["kioclient6", "move", *urls, "trash:/"], ["gio", "trash", *paths]):
+        for cmd in ((kio("move", *urls, "trash:/") if KIOCLIENT else ["gio", "trash", *paths]), ["gio", "trash", *paths]):
             try:
                 r = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
             except FileNotFoundError:
@@ -2066,7 +2177,7 @@ class Explorer(QMainWindow):
                 return
             QMessageBox.warning(self, APP_NAME, f"In den Papierkorb verschieben fehlgeschlagen:\n{(r.stderr or r.stdout).strip()}")
             return
-        QMessageBox.warning(self, APP_NAME, "Kein Papierkorb-Werkzeug gefunden (kioclient6 oder gio).")
+        QMessageBox.warning(self, APP_NAME, "Kein Papierkorb-Werkzeug gefunden (kioclient aus kde-cli-tools oder gio).")
 
     def delete_permanently(self, paths=None, network=False):
         if self.search.hasFocus() or self.crumb.edit.hasFocus():
@@ -2100,7 +2211,7 @@ class Explorer(QMainWindow):
         if QMessageBox.question(self, "Papierkorb leeren", "Alle Elemente im Papierkorb endgültig löschen?",
                                 QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
             return
-        if not run_detached(["kioclient6", "emptytrash"]):
+        if not KIOCLIENT or not run_detached(kio("emptytrash")):
             subprocess.run(["gio", "trash", "--empty"])
 
     # ── Schnellzugriff ──
@@ -2130,7 +2241,15 @@ class Explorer(QMainWindow):
             f.setBold(True)
             a.setFont(f)
             if len(sel) == 1 and not os.path.isdir(first):
-                m.addAction(theme_icon("document-open"), "Öffnen mit …", lambda: self.open_with(first))
+                ow = m.addMenu(theme_icon("document-open"), "Öffnen mit")
+                apps = desktop_apps_for(first)
+                for name, icon, exe, _fid in apps[:15]:
+                    ow.addAction(theme_icon(icon, "application-x-executable"), name,
+                                 lambda e=exe, p=first: launch_desktop_exec(e, p))
+                if not apps:
+                    ow.addAction("Keine passenden Programme gefunden").setEnabled(False)
+                ow.addSeparator()
+                ow.addAction(theme_icon("document-open"), "Standardprogramm", lambda: self.open_with(first))
             if len(sel) == 1 and os.path.isdir(first):
                 m.addAction(theme_icon("tab-new"), "In neuem Tab öffnen", lambda: self.add_tab(first))
                 m.addAction(theme_icon("window-new"), "In neuem Fenster öffnen", lambda: self.new_window(first))
