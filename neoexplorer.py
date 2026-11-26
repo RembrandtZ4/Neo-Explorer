@@ -26,7 +26,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComb
 
 APP_NAME = "Neo Explorer"
 APP_ID = "neoexplorer"
-VERSION = "1.1.2"
+VERSION = "1.1.3"
 
 LOCALE = QLocale(QLocale.German, QLocale.Germany)
 MIME_DB = QMimeDatabase()
@@ -1161,6 +1161,7 @@ class Explorer(QMainWindow):
         else:
             self.resize(1240, 760)
         QGuiApplication.clipboard().dataChanged.connect(self.update_actions)
+        QApplication.instance().installEventFilter(self)  # Maustasten „Zurück“/„Vor“ überall im Fenster
 
         paths = []
         if start_path:
@@ -2384,6 +2385,15 @@ class Explorer(QMainWindow):
     # ── Ereignisse ──
     def eventFilter(self, obj, ev):
         t = ev.type()
+        if t == QEvent.MouseButtonPress and ev.button() in (Qt.BackButton, Qt.ForwardButton):
+            w = obj if isinstance(obj, QWidget) else None
+            if w is not None and w.window() is self:
+                (self.go_back if ev.button() == Qt.BackButton else self.go_forward)()
+                return True
+        if t == QEvent.MouseButtonRelease and ev.button() in (Qt.BackButton, Qt.ForwardButton):
+            w = obj if isinstance(obj, QWidget) else None
+            if w is not None and w.window() is self:
+                return True
         views = [v for v in (getattr(self, "details", None), getattr(self, "icons", None)) if v is not None]
         if t == QEvent.KeyPress and obj in views:
             if ev.key() in (Qt.Key_Return, Qt.Key_Enter) and obj.state() != QAbstractItemView.EditingState:
