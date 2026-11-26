@@ -1,13 +1,14 @@
 # Maintainer: RembrandtZ4
 pkgname=neo-explorer
-pkgver=1.0.0
+pkgver=1.1.0
 pkgrel=1
 pkgdesc="Windows 11 style file manager for KDE Plasma (Neo11 look)"
 arch=('any')
 url="https://github.com/RembrandtZ4/Neo-Explorer"
 license=('GPL-3.0-or-later')
 depends=('python' 'pyside6')
-optdepends=('kde-cli-tools: Papierkorb, Eigenschaften, Öffnen mit'
+optdepends=('kio-fuse: Netzwerkadressen (smb://, sftp:// …) öffnen'
+            'kde-cli-tools: Papierkorb, Eigenschaften, Öffnen mit'
             'konsole: Im Terminal öffnen'
             'qt6-imageformats: Vorschaubilder für WebP, TIFF u. a.')
 # makepkg findet lokale Quellen nur über den Dateinamen – deshalb flach halten

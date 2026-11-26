@@ -4,7 +4,14 @@ A file manager for KDE Plasma that looks and works like the Windows 11 File Expl
 
 Written in Python with PySide6 (Qt 6), German interface.
 
-## Features (1.0)
+## Features (1.1)
+
+- **Tabs** like Windows 11: new tab (Ctrl+T / +), close (Ctrl+W / middle click), drag to reorder, middle click on a folder opens it in a background tab, restore tabs on start (optional)
+- **Network**: type `smb://server/share`, `\\server\share` or `sftp://user@host` into the address bar, save network places in the sidebar; places from Dolphin are picked up automatically (uses kio-fuse, passwords via KWallet)
+- **Light design** just for Neo Explorer (dark / light / follow system), 6 accent colours, font size, row spacing (compact / normal / spacious)
+- **Sidebar**: adjustable spacing and separator lines between the sections, show/hide every section, collapse sections by clicking them
+- **Preview pane** (Alt+P): images, text files, file details
+- Hide file extensions, single-click to open, invert selection, choose detail columns (right-click the header)
 
 - Windows 11 layout: back/forward/up, clickable address bar (click empty space to type a path), search box, command bar (New, Cut, Copy, Paste, Rename, Delete, Sort, View, More)
 - Sidebar: Start, Quick access (standard folders + your own pinned folders), This PC (all drives), Recycle Bin
@@ -15,7 +22,7 @@ Written in Python with PySide6 (Qt 6), German interface.
 - Windows shortcuts: F2, Del, Ctrl+C/X/V, Ctrl+A, Ctrl+Shift+N, Alt+←/→/↑, Backspace, F5, Ctrl+L, Ctrl+F, Ctrl+H, Ctrl+N, Alt+Enter
 - Remembers window size, view, sorting, hidden files and pinned folders
 
-Tabs are planned for a later version.
+All options: **⋯ → Optionen** (Ctrl+,).
 
 ## Install (Arch / CachyOS)
 
@@ -33,7 +40,16 @@ Remove: `sudo pacman -R neo-explorer`
 
 Ein Dateimanager für KDE Plasma, der aussieht und sich bedient wie der Explorer von Windows 11 – im dunklen Neo11-Silber-Look.
 
-## Funktionen (1.0)
+## Funktionen (1.1)
+
+- **Tabs** wie unter Windows 11: neuer Tab (Strg+T / +), schließen (Strg+W / Mittelklick), verschieben per Ziehen, Mittelklick auf einen Ordner öffnet ihn im Hintergrund-Tab, Tabs beim Start wiederherstellen (optional)
+- **Netzwerk**: `smb://server/freigabe`, `\\server\freigabe` oder `sftp://benutzer@server` in die Adressleiste tippen, Netzwerkorte in der Seitenleiste speichern; Orte aus Dolphin werden automatisch übernommen (über kio-fuse, Passwörter in KWallet)
+- **Helles Design** nur für Neo Explorer (dunkel / hell / wie das System), 6 Akzentfarben, Schriftgröße, Zeilenabstand (kompakt / normal / geräumig)
+- **Seitenleiste**: einstellbarer Abstand und Trennlinien zwischen den Bereichen, jeder Bereich ein-/ausblendbar, Bereiche per Klick zuklappen
+- **Vorschaufenster** (Alt+P): Bilder, Textdateien, Dateidetails
+- Dateiendungen ausblenden, Öffnen per Einfachklick, Auswahl umkehren, Detailspalten wählen (Rechtsklick auf die Spaltenköpfe)
+
+Alle Einstellungen: **⋯ → Optionen** (Strg+,).
 
 - Windows-11-Aufbau: Zurück/Vor/Hoch, anklickbare Adressleiste (in den leeren Bereich klicken, um einen Pfad einzutippen), Suchfeld, Befehlsleiste
 - Seitenleiste: Start, Schnellzugriff (Standardordner + eigene angeheftete Ordner), Dieser PC (alle Laufwerke), Papierkorb
