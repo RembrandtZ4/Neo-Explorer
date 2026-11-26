@@ -26,7 +26,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComb
 
 APP_NAME = "Neo Explorer"
 APP_ID = "neoexplorer"
-VERSION = "1.1.1"
+VERSION = "1.1.2"
 
 LOCALE = QLocale(QLocale.German, QLocale.Germany)
 MIME_DB = QMimeDatabase()
@@ -297,10 +297,55 @@ def kiofuse_match(path):
     return KIOFUSE_RE.match(path.rstrip("/") + "/")
 
 
+def hide_password(text):
+    text = re.sub(r"(://[^/:@\s]+):[^@/\s]*@", r"\1@", text)
+    return re.sub(r"^([^/@:\s]+):[^@/\s]*@", r"\1@", text)
+
+
 def remote_url(path):
     """Lokalen kio-fuse-Pfad zurück in die Netzwerkadresse übersetzen (für Adressleiste und Tabs)."""
     m = kiofuse_match(path)
-    return f"{m.group(2)}://{m.group(3)}".rstrip("/") if m else None
+    return f"{m.group(2)}://{hide_password(m.group(3))}".rstrip("/") if m else None
+
+
+def url_with_login(url, user, password):
+    u = QUrl(url)
+    u.setUserName(user)
+    u.setPassword(password)
+    return u.toString(QUrl.FullyEncoded)
+
+
+def wallet_key(url):
+    u = QUrl(url)
+    return f"{u.scheme()}://{u.host()}{u.path()}".rstrip("/")
+
+
+KWALLET = shutil.which("kwallet-query")
+
+
+def wallet_read(url):
+    if not KWALLET:
+        return None
+    try:
+        r = subprocess.run([KWALLET, "-f", "Neo Explorer", "-r", wallet_key(url), "kdewallet"],
+                           capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if r.returncode != 0 or "\n" not in r.stdout:
+        return None
+    user, password = r.stdout.rstrip("\n").split("\n", 1)
+    return (user, password) if user else None
+
+
+def wallet_write(url, user, password):
+    if not KWALLET:
+        return False
+    try:
+        r = subprocess.run([KWALLET, "-f", "Neo Explorer", "-w", wallet_key(url), "kdewallet"],
+                           input=f"{user}\n{password}", capture_output=True, text=True, timeout=30)
+        return r.returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
 
 
 def is_network(path):
@@ -323,6 +368,8 @@ def title_for(path):
         return "Persönlicher Ordner"
     if path == "/":
         return "System"
+    if kiofuse_match(path):
+        return hide_password(os.path.basename(path.rstrip("/")))
     if os.path.abspath(path) == os.path.abspath(TRASH_FILES):
         return "Papierkorb"
     return os.path.basename(path.rstrip("/")) or path
@@ -677,7 +724,7 @@ class Breadcrumb(QWidget):
             out = [("Netzwerk", None)]
             for part in [p for p in m.group(3).split("/") if p]:
                 acc += "/" + part
-                out.append((part, acc))
+                out.append((hide_password(part), acc))
             return out, "folder-network"
         if path == HOME or path.startswith(HOME + "/"):
             out, acc = [("Persönlicher Ordner", HOME)], Path(HOME)
@@ -977,6 +1024,39 @@ class OptionsDialog(QDialog):
         self.win.apply_settings()
         self.accept()
         QTimer.singleShot(0, self.win.show_options)
+
+
+class LoginDialog(QDialog):
+    def __init__(self, parent, url, user=""):
+        super().__init__(parent)
+        self.setWindowTitle("Anmeldung erforderlich")
+        self.setMinimumWidth(420)
+        lay = QVBoxLayout(self)
+        info = QLabel(f"Für <b>{QUrl(url).host()}{QUrl(url).path()}</b> werden Benutzername und Passwort benötigt.")
+        info.setWordWrap(True)
+        lay.addWidget(info)
+        f = QFormLayout()
+        self.user = QLineEdit(user or QUrl(url).userName())
+        self.password = QLineEdit()
+        self.password.setEchoMode(QLineEdit.Password)
+        f.addRow("Benutzername:", self.user)
+        f.addRow("Passwort:", self.password)
+        lay.addLayout(f)
+        self.remember = QCheckBox("Zugangsdaten merken (in KWallet)")
+        self.remember.setChecked(bool(KWALLET))
+        self.remember.setEnabled(bool(KWALLET))
+        lay.addWidget(self.remember)
+        hint = QLabel("Das sind die Samba-Zugangsdaten des Servers – auf dem Raspberry Pi z. B. der Benutzer aus OpenMediaVault.")
+        hint.setObjectName("dim")
+        hint.setWordWrap(True)
+        lay.addWidget(hint)
+        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        bb.button(QDialogButtonBox.Ok).setText("Verbinden")
+        bb.button(QDialogButtonBox.Cancel).setText("Abbrechen")
+        bb.accepted.connect(self.accept)
+        bb.rejected.connect(self.reject)
+        lay.addWidget(bb)
+        (self.password if self.user.text() else self.user).setFocus()
 
 
 class NetDialog(QDialog):
@@ -1773,48 +1853,47 @@ class Explorer(QMainWindow):
         run_detached([sys.executable, os.path.abspath(__file__), path])
 
     # ── Netzwerk ──
-    def connect_network(self, url, new_tab=False, retried=False):
+    def connect_network(self, url, new_tab=False, stage=0, login=None):
+        """stage 0: ohne Zugangsdaten · 1: aus KWallet · 2: aus dem Anmeldefenster"""
         url = url.strip()
-        self._net_retried = retried
-        self.status.setText(f"Verbinde mit {url} …")
+        self.status.setText(f"Verbinde mit {hide_password(url.split('://', 1)[-1])} …")
         QApplication.setOverrideCursor(Qt.BusyCursor)
-        job = NetMount(url, self)
-        job.done.connect(lambda u, p, e, nt=new_tab: self._network_ready(u, p, e, nt))
+        target = url_with_login(url, *login[:2]) if login else url
+        job = NetMount(target, self)
+        job.done.connect(lambda _u, p, e, u=url, nt=new_tab, st=stage, lg=login: self._network_ready(u, p, e, nt, st, lg))
         job.finished.connect(lambda: self.mounts.remove(job) if job in self.mounts else None)
         self.mounts.append(job)
         job.start()
 
-    def _network_ready(self, url, path, error, new_tab):
+    def _network_ready(self, url, path, error, new_tab, stage, login):
         QApplication.restoreOverrideCursor()
-        if (error and not self._net_retried and KIOCLIENT
-                and any(a.lower() in error.lower() for a in AUTH_ERRORS)):
-            # kio-fuse läuft im Hintergrund und kann selbst nicht nach dem Passwort fragen.
-            # kioclient zeigt das normale KDE-Anmeldefenster; danach kennt KDE die Zugangsdaten.
-            self.status.setText(f"Anmeldung bei {url} …")
-            job = Runner(kio("ls", url), self)
-            job.done.connect(lambda code, out, err, u=url, nt=new_tab: self._login_done(u, nt, code, err))
-            job.finished.connect(lambda: self.mounts.remove(job) if job in self.mounts else None)
-            self.mounts.append(job)
-            job.start()
+        if not error and path:
+            if stage == 2 and login and login[2]:
+                wallet_write(url, login[0], login[1])
+            if new_tab:
+                self.add_tab(path)
+            else:
+                self.navigate(path)
             return
-        if error or not path:
+        auth = any(a.lower() in (error or "").lower() for a in AUTH_ERRORS)
+        if auth and stage == 0:
+            saved = wallet_read(url)
+            if saved:
+                self.connect_network(url, new_tab, 1, (saved[0], saved[1], False))
+                return
+        if auth and stage < 3:
+            dlg = LoginDialog(self, url, login[0] if login else "")
+            if stage == 2:
+                dlg.setWindowTitle("Anmeldung fehlgeschlagen – bitte erneut versuchen")
+            if dlg.exec() == QDialog.Accepted and dlg.user.text().strip():
+                self.connect_network(url, new_tab, 2,
+                                     (dlg.user.text().strip(), dlg.password.text(), dlg.remember.isChecked()))
+                return
             self.update_status()
-            QMessageBox.warning(self, APP_NAME, f"Verbindung zu „{url}“ fehlgeschlagen.\n\n{error}")
-            return
-        if new_tab:
-            self.add_tab(path)
-        else:
-            self.navigate(path)
-
-    def _login_done(self, url, new_tab, code, err):
-        if code == 0:
-            self.connect_network(url, new_tab, retried=True)
             return
         self.update_status()
-        hint = ("\n\nTipps:\n• Benutzernamen mit angeben: smb://BENUTZER@server/freigabe\n"
-                "• Auf dem Raspberry Pi muss der Benutzer ein Samba-Passwort haben: sudo smbpasswd -a BENUTZER\n"
-                "• Im Anmeldefenster „Passwort merken“ anhaken")
-        QMessageBox.warning(self, APP_NAME, f"Anmeldung bei „{url}“ fehlgeschlagen.\n\n{(err or '').strip()}{hint}")
+        QMessageBox.warning(self, APP_NAME, f"Verbindung zu „{hide_password(url)}“ fehlgeschlagen.\n\n"
+                                            f"{hide_password((error or '').replace(url_with_login(url, *login[:2]) if login else url, url))}")
 
     def add_network_place(self):
         dlg = NetDialog(self)
