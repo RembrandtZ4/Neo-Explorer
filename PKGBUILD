@@ -1,0 +1,24 @@
+# Maintainer: RembrandtZ4
+pkgname=neo-explorer
+pkgver=1.0.0
+pkgrel=1
+pkgdesc="Windows 11 style file manager for KDE Plasma (Neo11 look)"
+arch=('any')
+url="https://github.com/RembrandtZ4/Neo-Explorer"
+license=('GPL-3.0-or-later')
+depends=('python' 'pyside6')
+optdepends=('kde-cli-tools: Papierkorb, Eigenschaften, Öffnen mit'
+            'konsole: Im Terminal öffnen'
+            'qt6-imageformats: Vorschaubilder für WebP, TIFF u. a.')
+# makepkg findet lokale Quellen nur über den Dateinamen – deshalb flach halten
+source=('neoexplorer.py' 'neoexplorer.desktop' 'neoexplorer.svg' 'LICENSE')
+sha256sums=('SKIP' 'SKIP' 'SKIP' 'SKIP')
+
+package() {
+    install -Dm755 neoexplorer.py "$pkgdir/usr/lib/neo-explorer/neoexplorer.py"
+    install -dm755 "$pkgdir/usr/bin"
+    ln -s /usr/lib/neo-explorer/neoexplorer.py "$pkgdir/usr/bin/neoexplorer"
+    install -Dm644 neoexplorer.desktop "$pkgdir/usr/share/applications/neoexplorer.desktop"
+    install -Dm644 neoexplorer.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/neoexplorer.svg"
+    install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

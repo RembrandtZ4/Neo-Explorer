@@ -1,0 +1,20 @@
+[Desktop Entry]
+Type=Application
+Name=Neo Explorer
+GenericName=File Manager
+GenericName[de]=Dateimanager
+Comment=Windows 11 style file manager
+Comment[de]=Dateimanager im Stil des Windows-11-Explorers
+Exec=neoexplorer %U
+Icon=neoexplorer
+Terminal=false
+Categories=Qt;KDE;System;FileTools;FileManager;
+MimeType=inode/directory;
+Keywords=files;explorer;folder;Dateien;Ordner;Explorer;
+StartupWMClass=neoexplorer
+Actions=new-window;
+
+[Desktop Action new-window]
+Name=New Window
+Name[de]=Neues Fenster
+Exec=neoexplorer
