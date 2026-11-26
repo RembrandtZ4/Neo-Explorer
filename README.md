@@ -4,7 +4,11 @@ A file manager for KDE Plasma that looks and works like the Windows 11 File Expl
 
 Written in Python with PySide6 (Qt 6), German interface.
 
-## Features (1.1)
+## Features (1.2)
+
+- **This PC** page like Windows 11: every drive as a tile with a usage bar and free/total space (red when over 90 % full), network drives separately
+- **Zoom**: icon size slider in the status bar and Ctrl + mouse wheel (details → list → icons, 48–256 px); the preview pane grows with its width
+- Mouse back/forward buttons
 
 - **Tabs** like Windows 11: new tab (Ctrl+T / +), close (Ctrl+W / middle click), drag to reorder, middle click on a folder opens it in a background tab, restore tabs on start (optional)
 - **Network**: type `smb://server/share`, `\\server\share` or `sftp://user@host` into the address bar, save network places in the sidebar; places from Dolphin are picked up automatically (uses kio-fuse, passwords via KWallet)
@@ -40,7 +44,11 @@ Remove: `sudo pacman -R neo-explorer`
 
 Ein Dateimanager für KDE Plasma, der aussieht und sich bedient wie der Explorer von Windows 11 – im dunklen Neo11-Silber-Look.
 
-## Funktionen (1.1)
+## Funktionen (1.2)
+
+- **Dieser PC** wie unter Windows 11: jedes Laufwerk als Kachel mit Füllbalken und freiem/gesamtem Speicher (rot ab 90 % belegt), Netzlaufwerke getrennt
+- **Zoom**: Regler für die Symbolgröße unten rechts und Strg + Mausrad (Details → Liste → Symbole, 48–256 px); das Vorschaufenster wächst mit seiner Breite
+- Maustasten Zurück/Vor
 
 - **Tabs** wie unter Windows 11: neuer Tab (Strg+T / +), schließen (Strg+W / Mittelklick), verschieben per Ziehen, Mittelklick auf einen Ordner öffnet ihn im Hintergrund-Tab, Tabs beim Start wiederherstellen (optional)
 - **Netzwerk**: `smb://server/freigabe`, `\\server\freigabe` oder `sftp://benutzer@server` in die Adressleiste tippen, Netzwerkorte in der Seitenleiste speichern; Orte aus Dolphin werden automatisch übernommen (über kio-fuse, Passwörter in KWallet)

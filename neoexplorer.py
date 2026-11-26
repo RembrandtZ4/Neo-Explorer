@@ -12,25 +12,26 @@ import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-from PySide6.QtCore import (QCollator, QDir, QEvent, QFileInfo, QItemSelectionModel, QLocale, QMimeData,
+from PySide6.QtCore import (QRectF, QCollator, QDir, QEvent, QFileInfo, QItemSelectionModel, QLocale, QMimeData,
                             QMimeDatabase, QModelIndex, QObject, QRunnable, QSettings, QSize, QSortFilterProxyModel,
                             QStandardPaths, QStorageInfo, Qt, QThread, QThreadPool, QTimer, QUrl, Signal)
 from PySide6.QtGui import (QAbstractFileIconProvider, QColor, QDesktopServices, QGuiApplication, QIcon, QImage,
-                           QImageReader, QKeySequence, QPalette, QPen, QPixmap, QShortcut)
+                           QFont, QImageReader, QKeySequence, QPalette, QPen, QPixmap, QShortcut)
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
                                QFileSystemModel, QFormLayout, QFrame, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
-                               QListView, QMainWindow, QMenu, QMessageBox, QPlainTextEdit, QProgressDialog,
+                               QListView, QListWidget, QListWidgetItem, QMainWindow, QSizePolicy, QStyle, QMenu, QMessageBox, QPlainTextEdit, QProgressDialog,
                                QSlider, QSpinBox, QSplitter, QStackedWidget, QStyledItemDelegate,
                                QTabBar, QTabWidget, QToolButton, QTreeView, QTreeWidget, QTreeWidgetItem,
                                QVBoxLayout, QWidget)
 
 APP_NAME = "Neo Explorer"
 APP_ID = "neoexplorer"
-VERSION = "1.1.3"
+VERSION = "1.2.0"
 
 LOCALE = QLocale(QLocale.German, QLocale.Germany)
 MIME_DB = QMimeDatabase()
 HOME = QDir.homePath()
+THIS_PC = "computer:///"
 TRASH_FILES = os.path.join(QStandardPaths.writableLocation(QStandardPaths.GenericDataLocation), "Trash", "files")
 
 IMAGE_SUFFIXES = {bytes(f).decode().lower() for f in QImageReader.supportedImageFormats()} - {"pdf", "svg", "svgz"}
@@ -63,6 +64,7 @@ DEFAULTS = {
     "statusBar": True,
     "previewPane": False,
     "viewMode": "details",
+    "iconSize": 112,
 }
 
 ACCENTS = {  # Name, Farbe auf dunklem Grund, Farbe auf hellem Grund
@@ -127,7 +129,13 @@ QListView#icons::item { border-radius: 6px; padding: 4px; }
 QHeaderView { background: %(base)s; }
 QHeaderView::section { background: %(base)s; color: %(textDim)s; border: none; border-right: 1px solid %(border)s; padding: 5px 8px; }
 QHeaderView::section:hover { background: %(hover)s; }
-QSplitter::handle { background: %(border)s; }
+QSplitter::handle:horizontal { background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 transparent, stop:0.39 transparent,
+    stop:0.4 %(border)s, stop:0.6 %(border)s, stop:0.61 transparent, stop:1 transparent); }
+QSplitter::handle:horizontal:hover { background: %(accent)s; }
+QListWidget#drives { background: %(base)s; border: none; outline: 0; }
+QLabel#section { font-weight: bold; padding: 6px 2px 2px 2px; }
+QWidget#drivespage { background: %(base)s; }
+QSlider#zoom { min-width: 120px; max-width: 120px; }
 QWidget#statusbar { background: %(window)s; }
 QWidget#statusbar QLabel { color: %(textDim)s; }
 QWidget#preview { background: %(side)s; }
@@ -364,6 +372,8 @@ def volume_name(st):
 
 
 def title_for(path):
+    if path == THIS_PC:
+        return "Dieser PC"
     if path == HOME:
         return "Persönlicher Ordner"
     if path == "/":
@@ -390,6 +400,26 @@ def kde_network_places():
         if any(el.tag.endswith("IsHidden") and (el.text or "").strip() == "true" for el in b.iter()):
             continue
         out.append(((b.findtext("title") or href).strip(), href))
+    return out
+
+
+def drive_list():
+    """Alle sinnvollen Laufwerke für „Dieser PC“: System, eigene Partitionen, Datenplatten, USB, Netzlaufwerke."""
+    out = []
+    for st in QStorageInfo.mountedVolumes():
+        if not (st.isValid() and st.isReady()):
+            continue
+        rp = st.rootPath()
+        fs = bytes(st.fileSystemType()).decode()
+        net = fs in NET_FS and fs != "fuse.kio-fuse"
+        if not (rp in ("/", "/home") or rp.startswith(("/mnt/", "/run/media/", "/media/")) or (net and not rp.startswith("/run/user/"))):
+            continue
+        removable = rp.startswith(("/run/media/", "/media/"))
+        name = "System" if rp == "/" else "Persönliche Daten (/home)" if rp == "/home" else volume_name(st)
+        icon = ("drive-harddisk-root|drive-harddisk" if rp == "/" else "folder-network|network-server" if net
+                else "drive-removable-media-usb|drive-removable-media|drive-harddisk" if removable else "drive-harddisk")
+        out.append(dict(name=name, root=rp, free=st.bytesAvailable(), total=st.bytesTotal(), icon=icon, net=net, fs=fs))
+    out.sort(key=lambda d: (d["net"], d["root"] != "/", d["root"] != "/home", d["name"].lower()))
     return out
 
 
@@ -718,6 +748,8 @@ class Breadcrumb(QWidget):
 
     @staticmethod
     def segments(path):
+        if path == THIS_PC:
+            return [("Dieser PC", THIS_PC)], "computer"
         m = kiofuse_match(path)
         if m:
             acc = (m.group(1) + m.group(2)).rstrip("/")
@@ -735,12 +767,12 @@ class Breadcrumb(QWidget):
         st = QStorageInfo(path)
         rp = st.rootPath() if st.isValid() else "/"
         if rp and rp != "/" and (path == rp or path.startswith(rp.rstrip("/") + "/")):
-            out, acc = [(volume_name(st), rp)], Path(rp)
+            out, acc = [("Dieser PC", THIS_PC), (volume_name(st), rp)], Path(rp)
             for part in Path(path).relative_to(rp).parts:
                 acc = acc / part
                 out.append((part, str(acc)))
             return out, "folder-network" if is_network(path) else "drive-harddisk"
-        out, acc = [("System", "/")], Path("/")
+        out, acc = [("Dieser PC", THIS_PC), ("System", "/")], Path("/")
         for part in Path(path).parts[1:]:
             acc = acc / part
             out.append((part, str(acc)))
@@ -777,7 +809,7 @@ class Breadcrumb(QWidget):
         self.start_edit()
 
     def start_edit(self):
-        self.edit.setText(remote_url(self.path) or self.path)
+        self.edit.setText("Dieser PC" if self.path == THIS_PC else remote_url(self.path) or self.path)
         self.stack.setCurrentWidget(self.edit)
         self.edit.setFocus()
         self.edit.selectAll()
@@ -785,6 +817,9 @@ class Breadcrumb(QWidget):
     def _commit(self):
         raw = self.edit.text().strip()
         self.stack.setCurrentWidget(self.crumbs)
+        if raw.lower() in ("dieser pc", "computer:", "computer:/", "computer:///", "arbeitsplatz"):
+            self.navigate.emit(THIS_PC)
+            return
         if raw.split(":", 1)[0].lower() in NET_SCHEMES and "://" in raw:
             self.navigate_url.emit(raw)
             return
@@ -856,6 +891,12 @@ class PreviewPane(QWidget):
         self.image = QLabel()
         self.image.setAlignment(Qt.AlignCenter)
         self.image.setMinimumHeight(140)
+        self.image.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self._last = ([], None)
+        self._resize_timer = QTimer(self)
+        self._resize_timer.setSingleShot(True)
+        self._resize_timer.setInterval(120)
+        self._resize_timer.timeout.connect(lambda: self.show_paths(*self._last))
         self.name = QLabel()
         self.name.setWordWrap(True)
         f = self.name.font()
@@ -876,7 +917,14 @@ class PreviewPane(QWidget):
         lay.addWidget(self.filler, 1)
         self.show_paths([])
 
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        paths = self._last[0]
+        if len(paths) == 1 and Path(paths[0]).suffix[1:].lower() in IMAGE_SUFFIXES:
+            self._resize_timer.start()
+
     def show_paths(self, paths, icon=None):
+        self._last = (list(paths), icon)
         self.text.hide()
         self.filler.show()
         if not paths:
@@ -894,6 +942,7 @@ class PreviewPane(QWidget):
         fi = QFileInfo(path)
         mt = MIME_DB.mimeTypeForFile(path)
         width = max(120, self.width() - 32)
+        max_h = max(160, self.height() - 200)
         lines = []
         pm = None
         if not fi.isDir() and fi.suffix().lower() in IMAGE_SUFFIXES and fi.size() < 80_000_000:
@@ -902,8 +951,8 @@ class PreviewPane(QWidget):
             size = reader.size()
             if size.isValid():
                 lines.append(f"Abmessungen: {size.width()} × {size.height()}")
-                if size.width() > width or size.height() > 320:
-                    reader.setScaledSize(size.scaled(width, 320, Qt.KeepAspectRatio))
+                if size.width() > width or size.height() > max_h:
+                    reader.setScaledSize(size.scaled(width, max_h, Qt.KeepAspectRatio))
             img = reader.read()
             if not img.isNull():
                 pm = QPixmap.fromImage(img)
@@ -927,6 +976,163 @@ class PreviewPane(QWidget):
                 self.filler.hide()
             except OSError:
                 pass
+
+
+# ── Dieser PC ─────────────────────────────────────────────────────────────────
+
+DRIVE_ROLE = Qt.UserRole + 20
+
+
+class DriveDelegate(QStyledItemDelegate):
+    def __init__(self, win):
+        super().__init__()
+        self.win = win
+
+    def sizeHint(self, option, index):
+        return QSize(320, 78)
+
+    def paint(self, p, option, index):
+        d = index.data(DRIVE_ROLE)
+        if not d:
+            return
+        c = self.win.colors
+        r = option.rect.adjusted(4, 4, -4, -4)
+        p.save()
+        p.setRenderHint(p.RenderHint.Antialiasing)
+        state = option.state
+        if state & QStyle.State_Selected or state & QStyle.State_MouseOver:
+            col = QColor(c["textStrong"])
+            col.setAlphaF(0.12 if state & QStyle.State_Selected else 0.06)
+            p.setPen(Qt.NoPen)
+            p.setBrush(col)
+            p.drawRoundedRect(r, 6, 6)
+        icon = theme_icon(*d["icon"].split("|"))
+        icon.paint(p, r.left() + 8, r.top() + (r.height() - 48) // 2, 48, 48)
+        x = r.left() + 68
+        w = r.right() - x - 10
+        p.setPen(QColor(c["text"]))
+        f = option.font
+        p.setFont(f)
+        fm = p.fontMetrics()
+        p.drawText(x, r.top() + 8, w, fm.height(), Qt.AlignLeft | Qt.AlignVCenter, fm.elidedText(d["name"], Qt.ElideRight, w))
+        total, free = d["total"], d["free"]
+        used = max(0, total - free)
+        frac = used / total if total else 0
+        bar = QRectF(x, r.top() + 12 + fm.height(), w, 7)
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(c["fieldBorder"]))
+        p.drawRoundedRect(bar, 3, 3)
+        if frac > 0:
+            full = QColor("#c42b1c" if frac >= 0.9 else c["accent"])
+            p.setBrush(full)
+            p.drawRoundedRect(QRectF(bar.left(), bar.top(), max(7, bar.width() * frac), bar.height()), 3, 3)
+        p.setPen(QColor(c["textDim"]))
+        small = QFont(f)
+        small.setPointSizeF(max(7.0, f.pointSizeF() - 1))
+        p.setFont(small)
+        text = f"{human_size(free)} frei von {human_size(total)}" if total else "Größe unbekannt"
+        p.drawText(x, int(bar.bottom()) + 4, w, fm.height(), Qt.AlignLeft | Qt.AlignVCenter, text)
+        p.restore()
+
+
+class DrivesPage(QWidget):
+    open_drive = Signal(str, bool)  # Pfad, neuer Tab
+
+    def __init__(self, win):
+        super().__init__()
+        self.win = win
+        self.setObjectName("drivespage")
+        self.setAttribute(Qt.WA_StyledBackground, True)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(14, 10, 14, 10)
+        lay.setSpacing(2)
+        self.lists = {}
+        for key, label in (("local", "Geräte und Laufwerke"), ("net", "Netzlaufwerke")):
+            head = QLabel(label)
+            head.setObjectName("section")
+            lst = QListWidget()
+            lst.setObjectName("drives")
+            lst.setViewMode(QListView.IconMode)
+            lst.setResizeMode(QListView.Adjust)
+            lst.setMovement(QListView.Static)
+            lst.setWrapping(True)
+            lst.setGridSize(QSize(330, 84))
+            lst.setUniformItemSizes(True)
+            lst.setItemDelegate(DriveDelegate(win))
+            lst.setMouseTracking(True)
+            lst.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+            lst.setContextMenuPolicy(Qt.CustomContextMenu)
+            lst.customContextMenuRequested.connect(lambda pos, l=lst: self._menu(l, pos))
+            lst.itemDoubleClicked.connect(lambda it: None if win.cfg["singleClick"] else self._open(it))
+            lst.itemClicked.connect(lambda it: self._open(it) if win.cfg["singleClick"] else None)
+            lst.installEventFilter(self)
+            lst.viewport().installEventFilter(self)
+            lay.addWidget(head)
+            lay.addWidget(lst)
+            self.lists[key] = (head, lst)
+        lay.addStretch(1)
+
+    def fill(self, pattern=""):
+        drives = drive_list()
+        pattern = pattern.casefold()
+        for key, (head, lst) in self.lists.items():
+            lst.clear()
+            items = [d for d in drives if d["net"] == (key == "net") and pattern in d["name"].casefold()]
+            for d in items:
+                it = QListWidgetItem(d["name"])
+                it.setData(DRIVE_ROLE, d)
+                used = d["total"] - d["free"]
+                pct = int(round(100 * used / d["total"])) if d["total"] else 0
+                it.setToolTip(f"{d['root']}  ({d['fs']})\nBelegt: {human_size(used)} ({pct} %)\nFrei: {human_size(d['free'])}\n"
+                              f"Gesamt: {human_size(d['total'])}")
+                lst.addItem(it)
+            head.setVisible(bool(items))
+            lst.setVisible(bool(items))
+            self._fit(lst)
+        return sum(1 for d in drives if pattern in d["name"].casefold())
+
+    def _fit(self, lst):
+        if not lst.count():
+            return
+        per_row = max(1, (lst.viewport().width() or self.width() - 28) // lst.gridSize().width())
+        rows = (lst.count() + per_row - 1) // per_row
+        lst.setFixedHeight(rows * lst.gridSize().height() + 6)
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        for _head, lst in self.lists.values():
+            self._fit(lst)
+
+    def _open(self, it, new_tab=False):
+        d = it.data(DRIVE_ROLE)
+        if d:
+            self.open_drive.emit(d["root"], new_tab)
+
+    def _menu(self, lst, pos):
+        it = lst.itemAt(pos)
+        if not it:
+            return
+        d = it.data(DRIVE_ROLE)
+        m = QMenu(self)
+        m.addAction(theme_icon("document-open"), "Öffnen", lambda: self._open(it))
+        m.addAction(theme_icon("tab-new"), "In neuem Tab öffnen", lambda: self._open(it, True))
+        m.addAction(theme_icon("utilities-terminal"), "Im Terminal öffnen", lambda: self.win.open_terminal(d["root"]))
+        m.addSeparator()
+        m.addAction(theme_icon("document-properties"), "Eigenschaften", lambda: self.win.properties([d["root"]]))
+        m.exec(lst.viewport().mapToGlobal(pos))
+
+    def eventFilter(self, obj, ev):
+        for _head, lst in self.lists.values():
+            if obj is lst and ev.type() == QEvent.KeyPress and ev.key() in (Qt.Key_Return, Qt.Key_Enter):
+                if lst.currentItem():
+                    self._open(lst.currentItem())
+                return True
+            if obj is lst.viewport() and ev.type() == QEvent.MouseButtonRelease and ev.button() == Qt.MiddleButton:
+                it = lst.itemAt(ev.position().toPoint())
+                if it:
+                    self._open(it, True)
+                return True
+        return super().eventFilter(obj, ev)
 
 
 # ── Optionen ──────────────────────────────────────────────────────────────────
@@ -1137,10 +1343,13 @@ class Explorer(QMainWindow):
         root.addWidget(self._build_commandbar())
 
         self.splitter = QSplitter()
-        self.splitter.setHandleWidth(1)
+        self.splitter.setHandleWidth(5)
         self.splitter.addWidget(self._build_sidebar())
         self.views = QStackedWidget()
         self._build_views()
+        self.drives = DrivesPage(self)
+        self.drives.open_drive.connect(lambda path, nt: self.add_tab(path) if nt else self.navigate(path))
+        self.views.addWidget(self.drives)
         self.splitter.addWidget(self.views)
         self.preview = PreviewPane()
         self.splitter.addWidget(self.preview)
@@ -1167,7 +1376,7 @@ class Explorer(QMainWindow):
         if start_path:
             paths = [start_path]
         elif self.cfg["startMode"] == "last":
-            paths = [p for p in self.cfg.list("tabs") if os.path.isdir(p)]
+            paths = [p for p in self.cfg.list("tabs") if p == THIS_PC or os.path.isdir(p)]
         self.tabbar.blockSignals(True)
         for p in paths or [HOME]:
             self.add_tab(p, activate=False)
@@ -1398,6 +1607,9 @@ class Explorer(QMainWindow):
         if cfg["showPC"]:
             self._sidebar_spacer()
             pc = self._sidebar_header("Dieser PC", "computer")
+            pc.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable)
+            pc.setData(0, Qt.UserRole, THIS_PC)
+            pc.setToolTip(0, "Alle Laufwerke mit freiem Speicherplatz anzeigen")
             for st in QStorageInfo.mountedVolumes():
                 rp = st.rootPath()
                 if not (st.isValid() and st.isReady()):
@@ -1449,6 +1661,9 @@ class Explorer(QMainWindow):
         return out
 
     def _sidebar_clicked(self, item, _col):
+        if item.data(0, Qt.UserRole) == THIS_PC:
+            self.navigate(THIS_PC)
+            return
         if item.data(0, HEADER_ROLE):
             item.setExpanded(not item.isExpanded())
             return
@@ -1582,6 +1797,15 @@ class Explorer(QMainWindow):
         self.status = QLabel()
         lay.addWidget(self.status)
         lay.addStretch(1)
+        self.zoom = QSlider(Qt.Horizontal)
+        self.zoom.setObjectName("zoom")
+        self.zoom.setRange(32, 256)
+        self.zoom.setSingleStep(8)
+        self.zoom.setPageStep(32)
+        self.zoom.setToolTip("Symbolgröße (auch Strg + Mausrad)")
+        self.zoom.valueChanged.connect(self.set_icon_size)
+        lay.addWidget(self.zoom)
+        lay.addSpacing(8)
         self.btn_details = self._button("view-list-details", tip="Details", slot=lambda: self.set_view_mode("details"))
         self.btn_icons = self._button("view-list-icons", tip="Große Symbole", slot=lambda: self.set_view_mode("large"))
         for b in (self.btn_details, self.btn_icons):
@@ -1697,6 +1921,8 @@ class Explorer(QMainWindow):
 
     # ── Tabs ──
     def _tab_icon(self, path):
+        if path == THIS_PC:
+            return theme_icon("computer", "drive-harddisk")
         if path == HOME:
             return theme_icon("user-home", "folder")
         if path == TRASH_FILES:
@@ -1747,7 +1973,7 @@ class Explorer(QMainWindow):
         st = self.tab_states.get(self.tabbar.tabData(i))
         if not st:
             return
-        if not os.path.isdir(st["path"]):
+        if st["path"] != THIS_PC and not os.path.isdir(st["path"]):
             st["path"] = HOME
         self.show_path(st["path"])
 
@@ -1763,11 +1989,14 @@ class Explorer(QMainWindow):
         return self.views.currentWidget()
 
     def navigate(self, path, add=True):
-        path = os.path.abspath(path)
-        if not os.path.isdir(path):
+        if path != THIS_PC:
+            path = os.path.abspath(path)
+        if path == THIS_PC:
+            pass
+        elif not os.path.isdir(path):
             QMessageBox.warning(self, APP_NAME, f"Der Ordner „{path}“ ist nicht erreichbar.")
             return
-        if not os.access(path, os.R_OK | os.X_OK):
+        elif not os.access(path, os.R_OK | os.X_OK):
             QMessageBox.warning(self, APP_NAME, f"Keine Berechtigung, „{path}“ zu öffnen.")
             return
         st = self.state()
@@ -1783,6 +2012,24 @@ class Explorer(QMainWindow):
         self.search.clear()
         self.search.blockSignals(False)
         self.proxy.set_pattern("")
+        if path == THIS_PC:
+            self.drives.fill()
+            self.views.setCurrentWidget(self.drives)
+        elif self.views.currentWidget() is self.drives:
+            self.set_view_mode(self.view_mode, save=False)
+        self._update_zoom_visibility()
+        if path == THIS_PC:
+            self.crumb.set_path(path)
+            self.setWindowTitle(f"Dieser PC – {APP_NAME}")
+            self.search.setPlaceholderText("Dieser PC durchsuchen")
+            self._update_tab()
+            self._sync_sidebar()
+            self.update_nav()
+            self.update_status()
+            self.update_actions()
+            if self.cfg["previewPane"]:
+                self.preview.show_paths([])
+            return
         self.fs.setRootPath(path)
         src = self.fs.index(path)
         self.proxy.set_root(src)
@@ -1817,7 +2064,7 @@ class Explorer(QMainWindow):
         st = self.state()
         self.btn_back.setEnabled(st["hpos"] > 0)
         self.btn_fwd.setEnabled(st["hpos"] < len(st["history"]) - 1)
-        self.btn_up.setEnabled(self.current != "/")
+        self.btn_up.setEnabled(self.current != THIS_PC)
 
     def go_back(self):
         st = self.state()
@@ -1834,6 +2081,11 @@ class Explorer(QMainWindow):
     def go_up(self):
         if self.search.hasFocus() or self.crumb.edit.hasFocus():
             return
+        if self.current == THIS_PC:
+            return
+        if self.current == "/" or self.current in {d["root"] for d in drive_list()}:
+            self.navigate(THIS_PC)  # wie Windows: von C:\ geht es zu „Dieser PC“
+            return
         m = kiofuse_match(self.current)
         if m and len([p for p in m.group(3).split("/") if p]) <= 1:
             return  # oberste Ebene einer Netzwerkadresse
@@ -1847,6 +2099,10 @@ class Explorer(QMainWindow):
         self.navigate(self.current, add=False)
 
     def on_search(self, text):
+        if self.current == THIS_PC:
+            self.drives.fill(text)
+            self.update_status()
+            return
         self.proxy.set_pattern(text)
         self.update_status()
 
@@ -1914,21 +2170,28 @@ class Explorer(QMainWindow):
 
     # ── Ansicht ──
     def _update_thumbnail_flag(self):
-        on = (self.cfg["thumbnails"] and self.view_mode not in ("details", "small")
+        on = (self.cfg["thumbnails"] and self.view_mode not in ("details", "small") and self.current != THIS_PC
               and (self.cfg["netThumbnails"] or not is_network(self.current)))
         if on != self.proxy.thumbnails:
             self.proxy.thumbnails = on
             self.proxy.invalidate()
 
+    ICON_PRESETS = {"xl": 192, "large": 112, "medium": 72}
+
     def set_view_mode(self, mode, save=True):
-        sizes = {"xl": 192, "large": 112, "medium": 72, "small": 32}
-        if mode not in sizes and mode != "details":
+        presets = self.ICON_PRESETS
+        if mode not in presets and mode not in ("small", "details", "custom"):
             mode = "details"
         self.view_mode = mode
+        if mode in presets:
+            self.icon_size = presets[mode]
+        elif mode == "custom":
+            self.icon_size = max(48, min(256, self.cfg["iconSize"]))
+        on_pc = self.current == THIS_PC
         if mode == "details":
-            self.views.setCurrentWidget(self.details)
+            if not on_pc:
+                self.views.setCurrentWidget(self.details)
         else:
-            s = sizes[mode]
             if mode == "small":
                 self.icons.setViewMode(QListView.ListMode)
                 self.icons.setFlow(QListView.TopToBottom)
@@ -1936,20 +2199,64 @@ class Explorer(QMainWindow):
                 self.icons.setGridSize(QSize(260, self.colors.get("row", 28) + 2))
                 self.icons.setIconSize(QSize(20, 20))
             else:
+                s = self.icon_size
                 self.icons.setViewMode(QListView.IconMode)
                 self.icons.setFlow(QListView.LeftToRight)
                 self.icons.setWrapping(True)
                 self.icons.setIconSize(QSize(s, s))
-                self.icons.setGridSize(QSize(s + 48, s + 52))
-            self.views.setCurrentWidget(self.icons)
+                self.icons.setGridSize(QSize(s + max(40, s // 3), s + 52))
+            if not on_pc:
+                self.views.setCurrentWidget(self.icons)
         for k, a in self.view_actions.items():
             a.setChecked(k == mode)
         self.btn_details.setChecked(mode == "details")
         self.btn_icons.setChecked(mode != "details")
+        if hasattr(self, "zoom"):
+            self.zoom.blockSignals(True)
+            self.zoom.setValue(32 if mode == "small" else getattr(self, "icon_size", 112))
+            self.zoom.blockSignals(False)
+            self._update_zoom_visibility()
         self._update_thumbnail_flag()
         if save:
             self.cfg["viewMode"] = mode
+            if mode not in ("details", "small"):
+                self.cfg["iconSize"] = self.icon_size
             self.update_status()
+
+    def _update_zoom_visibility(self):
+        if hasattr(self, "zoom"):
+            self.zoom.setVisible(self.current != THIS_PC and self.view_mode != "details")
+
+    def set_icon_size(self, size):
+        size = int(size)
+        if size < 48:
+            if self.view_mode != "small":
+                self.set_view_mode("small")
+            return
+        size = max(48, min(256, size))
+        preset = next((k for k, v in self.ICON_PRESETS.items() if v == size), None)
+        self.cfg["iconSize"] = size
+        self.set_view_mode(preset or "custom")
+
+    def zoom_step(self, up):
+        """Strg + Mausrad wie im Windows-Explorer: Details → Liste → Symbole immer größer (und zurück)."""
+        mode = self.view_mode
+        if up:
+            if mode == "details":
+                self.set_view_mode("small")
+            elif mode == "small":
+                self.set_icon_size(48)
+            else:
+                self.set_icon_size(min(256, self.icon_size + 16))
+        else:
+            if mode == "details":
+                return
+            if mode == "small":
+                self.set_view_mode("details")
+            elif self.icon_size <= 48:
+                self.set_view_mode("small")
+            else:
+                self.set_icon_size(max(48, self.icon_size - 16))
 
     def sort_by(self, col=None, order=None):
         hdr = self.details.header()
@@ -1967,6 +2274,8 @@ class Explorer(QMainWindow):
 
     # ── Auswahl ──
     def selected_paths(self):
+        if self.current == THIS_PC or self.view() is getattr(self, "drives", None):
+            return []
         sm = self.view().selectionModel()
         rows = sm.selectedRows(0) if self.view() is self.details else sm.selectedIndexes()
         seen, out = set(), []
@@ -1981,12 +2290,16 @@ class Explorer(QMainWindow):
         if self.search.hasFocus() or self.crumb.edit.hasFocus():
             (self.search if self.search.hasFocus() else self.crumb.edit).selectAll()
             return
-        self.view().selectAll()
+        if self.current != THIS_PC:
+            self.view().selectAll()
 
     def select_none(self):
-        self.view().clearSelection()
+        if self.current != THIS_PC:
+            self.view().clearSelection()
 
     def invert_selection(self):
+        if self.current == THIS_PC:
+            return
         v = self.view()
         root = v.rootIndex()
         sm = v.selectionModel()
@@ -1995,6 +2308,10 @@ class Explorer(QMainWindow):
             sm.select(self.proxy.index(r, 0, root), flags)
 
     def update_status(self, *_):
+        if self.current == THIS_PC:
+            n = sum(lst.count() for _h, lst in self.drives.lists.values())
+            self.status.setText(f"{n} Laufwerk" + ("" if n == 1 else "e"))
+            return
         root = self.view().rootIndex()
         count = self.proxy.rowCount(root)
         text = f"{count} Element" + ("" if count == 1 else "e")
@@ -2008,14 +2325,14 @@ class Explorer(QMainWindow):
 
     def update_actions(self, *_):
         sel = bool(self.selected_paths()) if hasattr(self, "details") else False
-        writable = os.access(self.current, os.W_OK)
+        writable = self.current != THIS_PC and os.access(self.current, os.W_OK)
         for b in (self.btn_cut, self.btn_copy, self.btn_rename, self.btn_delete):
             b.setEnabled(sel)
         md = QGuiApplication.clipboard().mimeData()
         self.btn_paste.setEnabled(bool(md and md.hasUrls()) and writable)
 
     def update_preview(self, *_):
-        if not hasattr(self, "preview") or not self.cfg["previewPane"]:
+        if not hasattr(self, "preview") or not self.cfg["previewPane"] or self.current == THIS_PC:
             return
         paths = self.selected_paths()
         icon = self.fs.fileIcon(self.fs.index(paths[0])) if len(paths) == 1 else None
@@ -2046,6 +2363,8 @@ class Explorer(QMainWindow):
 
     def open_terminal(self, path=None):
         path = path if isinstance(path, str) else self.current
+        if path == THIS_PC:
+            path = HOME
         for cmd in (["konsole", "--workdir", path], ["kgx", "--working-directory", path], ["xterm"]):
             try:
                 subprocess.Popen(cmd, cwd=path, start_new_session=True)
@@ -2055,6 +2374,9 @@ class Explorer(QMainWindow):
 
     def properties(self, paths=None):
         paths = paths if isinstance(paths, list) else (self.selected_paths() or [self.current])
+        paths = [p for p in paths if p != THIS_PC]
+        if not paths:
+            return
         if not run_detached(kio("openProperties", *[QUrl.fromLocalFile(p).toString() for p in paths])):
             p = paths[0]
             st = os.stat(p)
@@ -2100,7 +2422,7 @@ class Explorer(QMainWindow):
             self.crumb.edit.paste()
             return
         md = QGuiApplication.clipboard().mimeData()
-        if not md or not md.hasUrls():
+        if not md or not md.hasUrls() or (self.current == THIS_PC and not isinstance(target, str)):
             return
         cut = (md.data("application/x-kde-cutselection") == b"1"
                or bytes(md.data("x-special/gnome-copied-files")).startswith(b"cut"))
@@ -2203,6 +2525,8 @@ class Explorer(QMainWindow):
         QTimer.singleShot(50, start)
 
     def new_folder(self):
+        if self.current == THIS_PC:
+            return
         path = unique_path(self.current, "Neuer Ordner")
         try:
             os.mkdir(path)
@@ -2212,6 +2536,8 @@ class Explorer(QMainWindow):
         self._edit_new(path)
 
     def new_text_file(self):
+        if self.current == THIS_PC:
+            return
         path = unique_path(self.current, "Neues Textdokument.txt")
         try:
             open(path, "x").close()
@@ -2385,6 +2711,12 @@ class Explorer(QMainWindow):
     # ── Ereignisse ──
     def eventFilter(self, obj, ev):
         t = ev.type()
+        if t == QEvent.Wheel and ev.modifiers() & Qt.ControlModifier and self.current != THIS_PC:
+            if any(obj is v.viewport() for v in (getattr(self, "details", None), getattr(self, "icons", None)) if v is not None):
+                dy = ev.angleDelta().y()
+                if dy:
+                    self.zoom_step(dy > 0)
+                return True
         if t == QEvent.MouseButtonPress and ev.button() in (Qt.BackButton, Qt.ForwardButton):
             w = obj if isinstance(obj, QWidget) else None
             if w is not None and w.window() is self:
@@ -2428,7 +2760,7 @@ class Explorer(QMainWindow):
         self.settings.setValue("headerState", self.details.header().saveState())
         self.settings.setValue("splitter", self.splitter.sizes())
         tabs = [self.tab_states[self.tabbar.tabData(i)]["path"] for i in range(self.tabbar.count())]
-        self.cfg["tabs"] = [p for p in tabs if not is_network(p)] or [HOME]
+        self.cfg["tabs"] = [p for p in tabs if p == THIS_PC or not is_network(p)] or [HOME]
         self.settings.setValue("currentTab", self.tabbar.currentIndex())
         super().closeEvent(e)
 
@@ -2465,6 +2797,9 @@ def main():
     for arg in sys.argv[1:]:
         if arg.startswith("-"):
             continue
+        if arg.rstrip("/") in ("computer:", "computer:/") or arg == THIS_PC:
+            start = THIS_PC
+            break
         if arg.split(":", 1)[0] in NET_SCHEMES and "://" in arg:
             net = arg
             break
