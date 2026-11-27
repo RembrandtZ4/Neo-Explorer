@@ -5,12 +5,12 @@ A file manager for KDE Plasma that looks and works like the Windows 11 File Expl
 Written in Python with PySide6 (Qt 6), German interface.
 
 
-![Neo Explorer](docs/screenshots/details.png)
+![Neo Explorer](docs/screenshots/desktop.png)
 
 | | |
 |---|---|
 | ![Thumbnails & preview](docs/screenshots/thumbnails.png) | ![This PC](docs/screenshots/this-pc.png) |
-| ![Light design](docs/screenshots/light.png) | ![Options](docs/screenshots/options.png) |
+| ![Light design](docs/screenshots/light.png) | ![Details](docs/screenshots/details.png) |
 
 <sub>Demo screenshots – Neo11 look with [Neo11-Icons](https://github.com/RembrandtZ4/Neo11-Icons) / Demo-Screenshots im Neo11-Look</sub>
 
