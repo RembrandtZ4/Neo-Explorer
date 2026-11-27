@@ -4,7 +4,7 @@
 set -e
 cd "$(dirname "$0")"
 sudo pacman -S --needed --noconfirm kio-fuse kde-cli-tools 2>/dev/null || true
-makepkg -si --noconfirm --needed -f
+makepkg -si --noconfirm -f
 rm -rf pkg src neo-explorer-*.pkg.tar.*
 if [[ "$1" == "--standard" ]]; then
     xdg-mime default neoexplorer.desktop inode/directory
