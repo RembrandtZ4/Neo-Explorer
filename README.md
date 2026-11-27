@@ -4,6 +4,16 @@ A file manager for KDE Plasma that looks and works like the Windows 11 File Expl
 
 Written in Python with PySide6 (Qt 6), German interface.
 
+
+![Neo Explorer](docs/screenshots/details.png)
+
+| | |
+|---|---|
+| ![Thumbnails & preview](docs/screenshots/thumbnails.png) | ![This PC](docs/screenshots/this-pc.png) |
+| ![Light design](docs/screenshots/light.png) | ![Options](docs/screenshots/options.png) |
+
+<sub>Demo screenshots – Neo11 look with [Neo11-Icons](https://github.com/RembrandtZ4/Neo11-Icons) / Demo-Screenshots im Neo11-Look</sub>
+
 ## Features (1.2)
 
 - **This PC** page like Windows 11: every drive as a tile with a usage bar and free/total space (red when over 90 % full), network drives separately

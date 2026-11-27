@@ -21,12 +21,12 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComb
                                QFileSystemModel, QFormLayout, QFrame, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
                                QListView, QListWidget, QListWidgetItem, QMainWindow, QSizePolicy, QStyle, QMenu, QMessageBox, QPlainTextEdit, QProgressDialog,
                                QSlider, QSpinBox, QSplitter, QStackedWidget, QStyledItemDelegate,
-                               QTabBar, QTabWidget, QToolButton, QTreeView, QTreeWidget, QTreeWidgetItem,
+                               QStyleOptionViewItem, QTabBar, QTabWidget, QToolButton, QTreeView, QTreeWidget, QTreeWidgetItem,
                                QVBoxLayout, QWidget)
 
 APP_NAME = "Neo Explorer"
 APP_ID = "neoexplorer"
-VERSION = "1.2.0"
+VERSION = "1.2.1"
 
 LOCALE = QLocale(QLocale.German, QLocale.Germany)
 MIME_DB = QMimeDatabase()
@@ -121,6 +121,7 @@ QTreeWidget#sidebar { background: %(side)s; border: none; outline: 0; padding: 6
 QTreeWidget#sidebar::item { border-radius: 5px; padding-left: 2px; }
 QTreeWidget#sidebar::item:hover { background: %(hover)s; }
 QTreeWidget#sidebar::item:selected { background: %(sel)s; color: %(textStrong)s; }
+QTreeWidget#sidebar::branch, QTreeWidget#sidebar::branch:selected, QTreeWidget#sidebar::branch:hover { background: transparent; border: none; image: none; }
 QTreeView#details, QListView#icons { background: %(base)s; border: none; outline: 0; }
 QTreeView#details::item { height: %(row)spx; border: none; }
 QTreeView#details::item:hover, QListView#icons::item:hover { background: %(hover)s; }
@@ -874,6 +875,9 @@ class SidebarDelegate(QStyledItemDelegate):
                 painter.drawLine(option.rect.left() + 8, y, option.rect.right() - 8, y)
                 painter.restore()
             return
+        if index.parent().isValid():  # Einrückung selbst zeichnen, damit die Markierung nicht links übersteht
+            option = QStyleOptionViewItem(option)
+            option.rect.adjust(14, 0, 0, 0)
         super().paint(painter, option, index)
 
 
@@ -1551,7 +1555,7 @@ class Explorer(QMainWindow):
         self.sidebar = QTreeWidget()
         self.sidebar.setObjectName("sidebar")
         self.sidebar.setHeaderHidden(True)
-        self.sidebar.setIndentation(14)
+        self.sidebar.setIndentation(0)
         self.sidebar.setIconSize(QSize(20, 20))
         self.sidebar.setRootIsDecorated(False)
         self.sidebar.setItemDelegate(SidebarDelegate(self))
