@@ -23,6 +23,7 @@ Written in Python with PySide6 (Qt 6), German interface.
 - **Tabs** like Windows 11: new tab (Ctrl+T / +), close (Ctrl+W / middle click), drag to reorder, middle click on a folder opens it in a background tab, restore tabs on start (optional)
 - **Network**: type `smb://server/share`, `\\server\share` or `sftp://user@host` into the address bar, save network places in the sidebar; places from Dolphin are picked up automatically (uses kio-fuse, passwords via KWallet)
 - **Light design** just for Neo Explorer (dark / light / follow system), 6 accent colours, font size, row spacing (compact / normal / spacious)
+- Optional: dark frame with **light lists** (sidebar, file list, preview)
 - **Sidebar**: adjustable spacing and separator lines between the sections, show/hide every section, collapse sections by clicking them
 - **Preview pane** (Alt+P): images, text files, file details
 - Hide file extensions, single-click to open, invert selection, choose detail columns (right-click the header)
@@ -63,6 +64,7 @@ Ein Dateimanager für KDE Plasma, der aussieht und sich bedient wie der Explorer
 - **Tabs** wie unter Windows 11: neuer Tab (Strg+T / +), schließen (Strg+W / Mittelklick), verschieben per Ziehen, Mittelklick auf einen Ordner öffnet ihn im Hintergrund-Tab, Tabs beim Start wiederherstellen (optional)
 - **Netzwerk**: `smb://server/freigabe`, `\\server\freigabe` oder `sftp://benutzer@server` in die Adressleiste tippen, Netzwerkorte in der Seitenleiste speichern; Orte aus Dolphin werden automatisch übernommen (über kio-fuse, Passwörter in KWallet)
 - **Helles Design** nur für Neo Explorer (dunkel / hell / wie das System), 6 Akzentfarben, Schriftgröße, Zeilenabstand (kompakt / normal / geräumig)
+- Optional: dunkler Rahmen mit **hellen Listen** (Seitenleiste, Dateiliste, Vorschau)
 - **Seitenleiste**: einstellbarer Abstand und Trennlinien zwischen den Bereichen, jeder Bereich ein-/ausblendbar, Bereiche per Klick zuklappen
 - **Vorschaufenster** (Alt+P): Bilder, Textdateien, Dateidetails
 - Dateiendungen ausblenden, Öffnen per Einfachklick, Auswahl umkehren, Detailspalten wählen (Rechtsklick auf die Spaltenköpfe)

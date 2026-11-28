@@ -26,7 +26,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComb
 
 APP_NAME = "Neo Explorer"
 APP_ID = "neoexplorer"
-VERSION = "1.2.2"
+VERSION = "1.2.3"
 
 LOCALE = QLocale(QLocale.German, QLocale.Germany)
 MIME_DB = QMimeDatabase()
@@ -99,6 +99,7 @@ KIOFUSE_RE = re.compile(r"^(/run/user/\d+/kio-fuse-[^/]+/)([^/]+)/(.*)$")
 
 DEFAULTS = {
     "theme": "dark",            # dark | light | system
+    "listsLight": False,        # bei dunklem Design: Seitenleiste, Dateiliste und Vorschau hell
     "accent": "silver",
     "iconTheme": "auto",        # auto | system | breeze | breeze-dark
     "fontSize": 10,
@@ -227,6 +228,30 @@ QProgressBar { background: %(field)s; border: none; border-radius: 3px; height: 
 QProgressBar::chunk { background: %(accent)s; border-radius: 3px; }
 """
 
+
+
+_LIGHT_ICON_CACHE = {}
+
+
+def light_icon(*names):
+    """Symbol aus dem hellen Breeze-Thema (für helle Listen bei dunklem Design).
+    Silberne Neo11-Symbole wären auf weißem Grund kaum zu sehen; gelbe Ordner behalten wir."""
+    for n in names:
+        if not n:
+            continue
+        if n.startswith("folder") and not QIcon.fromTheme(n).isNull():
+            return QIcon.fromTheme(n)
+        if n in _LIGHT_ICON_CACHE:
+            return _LIGHT_ICON_CACHE[n]
+        for base in [Path(p) / "breeze" for p in QIcon.themeSearchPaths()] + [Path("/usr/share/icons/breeze")]:
+            for sub in ("places", "devices", "apps", "actions", "mimetypes", "status"):
+                for size in ("32", "22", "48", "64", "16"):
+                    p = base / sub / size / f"{n}.svg"
+                    if p.exists():
+                        ic = QIcon(str(p))
+                        _LIGHT_ICON_CACHE[n] = ic
+                        return ic
+    return theme_icon(*names)
 
 def hex_rgba(hexcolor, alpha):
     c = QColor(hexcolor)
@@ -931,7 +956,7 @@ class SidebarDelegate(QStyledItemDelegate):
         if index.data(SPACER_ROLE):
             if self.win.cfg["sidebarLines"]:
                 painter.save()
-                painter.setPen(QPen(QColor(self.win.colors["border"]), 1))
+                painter.setPen(QPen(QColor(getattr(self.win, "pane_colors", DARK)["border"]), 1))
                 y = option.rect.center().y()
                 painter.drawLine(option.rect.left() + 8, y, option.rect.right() - 8, y)
                 painter.restore()
@@ -1069,7 +1094,7 @@ class DriveDelegate(QStyledItemDelegate):
         d = index.data(DRIVE_ROLE)
         if not d:
             return
-        c = self.win.colors
+        c = getattr(self.win, "pane_colors", self.win.colors)
         r = option.rect.adjusted(4, 4, -4, -4)
         p.save()
         p.setRenderHint(p.RenderHint.Antialiasing)
@@ -1080,7 +1105,7 @@ class DriveDelegate(QStyledItemDelegate):
             p.setPen(Qt.NoPen)
             p.setBrush(col)
             p.drawRoundedRect(r, 6, 6)
-        icon = theme_icon(*d["icon"].split("|"))
+        icon = (light_icon if self.win.lists_light else theme_icon)(*d["icon"].split("|"))
         icon.paint(p, r.left() + 8, r.top() + (r.height() - 48) // 2, 48, 48)
         x = r.left() + 68
         w = r.right() - x - 10
@@ -1246,6 +1271,7 @@ class OptionsDialog(QDialog):
 
         w, f = page()
         f.addRow("Design:", combo("theme", [("dark", "Dunkel"), ("light", "Hell"), ("system", "Wie das System")]))
+        f.addRow("", check("listsLight", "Helle Listen bei dunklem Design (Seitenleiste, Dateiliste, Vorschau)"))
         f.addRow("Akzentfarbe:", combo("accent", [(k, v[0]) for k, v in ACCENTS.items()]))
         f.addRow("Symbole:", combo("iconTheme", [("auto", "Automatisch (hell → Breeze)"), ("system", "Wie das System"),
                                                 ("breeze", "Breeze"), ("breeze-dark", "Breeze Dark")]))
@@ -1378,6 +1404,7 @@ class Explorer(QMainWindow):
     def __init__(self, start_path=None):
         super().__init__()
         self.cfg = Config()
+        self.lists_light = False
         self.settings = self.cfg.s
         self.setWindowTitle(APP_NAME)
         self.setWindowIcon(theme_icon(APP_ID, "system-file-manager"))
@@ -1638,14 +1665,14 @@ class Explorer(QMainWindow):
 
     def _sidebar_item(self, parent, label, path, icon, tip=None):
         it = QTreeWidgetItem(parent, [label])
-        it.setIcon(0, theme_icon(*icon.split("|"), "folder"))
+        it.setIcon(0, (light_icon if self.lists_light else theme_icon)(*icon.split("|"), "folder"))
         it.setData(0, Qt.UserRole, path)
         it.setToolTip(0, tip or path or "")
         return it
 
     def _sidebar_header(self, label, icon):
         it = QTreeWidgetItem(self.sidebar, [label])
-        it.setIcon(0, theme_icon(*icon.split("|")))
+        it.setIcon(0, (light_icon if self.lists_light else theme_icon)(*icon.split("|")))
         it.setFlags(Qt.ItemIsEnabled)
         it.setData(0, HEADER_ROLE, True)
         return it
@@ -1712,7 +1739,7 @@ class Explorer(QMainWindow):
                 it.setData(0, NET_ROLE, url)
             add = self._sidebar_item(netroot, "Netzwerkadresse hinzufügen", None, "list-add", "smb://, sftp://, ftp:// …")
             add.setData(0, ACTION_ROLE, "add-net")
-            add.setForeground(0, QColor(self.colors["textDim"]))
+            add.setForeground(0, QColor(getattr(self, "pane_colors", DARK)["textDim"]))
         if cfg["showTrash"]:
             self._sidebar_spacer()
             self._sidebar_item(sb, "Papierkorb", TRASH_FILES, "user-trash")
@@ -1941,6 +1968,26 @@ class Explorer(QMainWindow):
         app = QApplication.instance()
         app.setPalette(make_palette(c, light))
         app.setStyleSheet(STYLE % c)
+
+        # Option: dunkler Rahmen, aber helle Listen links und rechts
+        lists_light = self.lists_light = cfg["listsLight"] and not light
+        if lists_light:
+            lc = dict(LIGHT)
+            if cfg["accent"] == "silver":
+                lc.update(accent=on_light, accentStrong="#8a8a8a", sel="rgba(0,0,0,0.09)")
+            else:
+                lc.update(accent=on_light, accentStrong=on_light, sel=hex_rgba(on_light, 0.15))
+            lc.update(row=row, font=cfg["fontSize"])
+        else:
+            lc = c
+        self.pane_colors = lc
+        for w in (self.sidebar, self.details, self.icons, self.drives, self.preview):
+            if lists_light:
+                w.setStyleSheet(STYLE % lc)
+                w.setPalette(make_palette(lc, True))
+            else:
+                w.setStyleSheet("")
+                w.setPalette(app.palette())
         f = app.font()
         f.setPointSize(cfg["fontSize"])
         app.setFont(f)
