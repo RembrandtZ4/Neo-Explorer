@@ -26,7 +26,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComb
 
 APP_NAME = "Neo Explorer"
 APP_ID = "neoexplorer"
-VERSION = "1.2.3"
+VERSION = "1.2.4"
 
 LOCALE = QLocale(QLocale.German, QLocale.Germany)
 MIME_DB = QMimeDatabase()
@@ -121,6 +121,7 @@ DEFAULTS = {
     "statusBar": True,
     "previewPane": False,
     "viewMode": "details",
+    "folderViews": True,        # Ansicht (Details/Symbole/Größe) für jeden Ordner einzeln merken – wie Windows
     "iconSize": 112,
 }
 
@@ -1308,6 +1309,7 @@ class OptionsDialog(QDialog):
         f.addRow("Anzeige:", check("showExtensions", "Dateinamenerweiterungen anzeigen"))
         f.addRow("", check("showHidden", "Ausgeblendete Elemente anzeigen"))
         f.addRow("", check("foldersFirst", "Ordner vor Dateien anzeigen"))
+        f.addRow("", check("folderViews", "Ansicht für jeden Ordner einzeln merken (wie Windows)"))
         f.addRow("", check("thumbnails", "Vorschaubilder statt Symbolen anzeigen"))
         f.addRow("", check("netThumbnails", "Vorschaubilder auch auf Netzlaufwerken"))
         f.addRow("", check("statusBar", "Statusleiste anzeigen"))
@@ -1611,6 +1613,7 @@ class Explorer(QMainWindow):
                                  ("details", "Details", "view-list-details")):
             self.view_actions[key] = self._act(view_menu, icon, label, lambda k=key: self.set_view_mode(k), True)
         view_menu.addSeparator()
+        self._act(view_menu, None, "Diese Ansicht für alle Ordner übernehmen", self.view_for_all_folders)
         self.act_compact = self._act(view_menu, None, "Kompakte Ansicht",
                                      lambda: self.set_option("density", "normal" if self.cfg["density"] == "compact" else "compact"), True)
         show_menu = view_menu.addMenu("Einblenden")
@@ -2022,7 +2025,10 @@ class Explorer(QMainWindow):
         self.act_hidden.setChecked(cfg["showHidden"])
         self.act_compact.setChecked(cfg["density"] == "compact")
         self.details.setIconSize(QSize(18, 18) if row < 26 else QSize(20, 20) if row < 32 else QSize(24, 24))
-        self.set_view_mode(cfg["viewMode"], save=False)
+        if getattr(self, "current", None) and self.current != THIS_PC:
+            self.apply_folder_view(self.current)
+        else:
+            self.set_view_mode(cfg["viewMode"], save=False)
         self.fill_sidebar()
         self.sidebar.doItemsLayout()
         if not initial:
@@ -2136,8 +2142,8 @@ class Explorer(QMainWindow):
         if path == THIS_PC:
             self.drives.fill()
             self.views.setCurrentWidget(self.drives)
-        elif self.views.currentWidget() is self.drives:
-            self.set_view_mode(self.view_mode, save=False)
+        else:
+            self.apply_folder_view(path)   # gemerkte Ansicht dieses Ordners (oder die Standardansicht)
         self._update_zoom_visibility()
         if path == THIS_PC:
             self.crumb.set_path(path)
@@ -2299,7 +2305,36 @@ class Explorer(QMainWindow):
 
     ICON_PRESETS = {"xl": 192, "large": 112, "medium": 72}
 
-    def set_view_mode(self, mode, save=True):
+    # ── Ansicht je Ordner (wie im Windows-Explorer) ──
+    def _folder_key(self, path):
+        return "folderview/" + hashlib.md5(path.encode()).hexdigest()
+
+    def folder_view(self, path):
+        """Gemerkte Ansicht eines Ordners als (Modus, Größe) – sonst None."""
+        if not self.cfg["folderViews"] or path == THIS_PC:
+            return None
+        v = self.cfg.s.value(self._folder_key(path), "")
+        try:
+            mode, size = str(v).split("|")
+            return mode, int(size)
+        except ValueError:
+            return None
+
+    def apply_folder_view(self, path):
+        fv = self.folder_view(path)
+        if fv:
+            self.set_view_mode(fv[0], save=False, size=fv[1])
+        else:
+            self.set_view_mode(self.cfg["viewMode"], save=False, size=self.cfg["iconSize"])
+
+    def view_for_all_folders(self):
+        """Aktuelle Ansicht als Standard für alle Ordner übernehmen und die einzeln gemerkten löschen."""
+        self.cfg["viewMode"] = self.view_mode
+        self.cfg["iconSize"] = self.icon_size
+        self.cfg.s.remove("folderview")
+        self.update_status()
+
+    def set_view_mode(self, mode, save=True, size=None):
         presets = self.ICON_PRESETS
         if mode not in presets and mode not in ("small", "details", "custom"):
             mode = "details"
@@ -2307,7 +2342,7 @@ class Explorer(QMainWindow):
         if mode in presets:
             self.icon_size = presets[mode]
         elif mode == "custom":
-            self.icon_size = max(48, min(256, self.cfg["iconSize"]))
+            self.icon_size = max(48, min(256, size if size else self.cfg["iconSize"]))
         on_pc = self.current == THIS_PC
         if mode == "details":
             if not on_pc:
@@ -2339,9 +2374,13 @@ class Explorer(QMainWindow):
             self._update_zoom_visibility()
         self._update_thumbnail_flag()
         if save:
-            self.cfg["viewMode"] = mode
-            if mode not in ("details", "small"):
-                self.cfg["iconSize"] = self.icon_size
+            if self.cfg["folderViews"] and self.current != THIS_PC:
+                # nur für diesen Ordner merken
+                self.cfg.s.setValue(self._folder_key(self.current), f"{mode}|{self.icon_size}")
+            else:
+                self.cfg["viewMode"] = mode
+                if mode not in ("details", "small"):
+                    self.cfg["iconSize"] = self.icon_size
             self.update_status()
 
     def _update_zoom_visibility(self):
@@ -2356,8 +2395,9 @@ class Explorer(QMainWindow):
             return
         size = max(48, min(256, size))
         preset = next((k for k, v in self.ICON_PRESETS.items() if v == size), None)
-        self.cfg["iconSize"] = size
-        self.set_view_mode(preset or "custom")
+        if not self.cfg["folderViews"] or self.current == THIS_PC:
+            self.cfg["iconSize"] = size
+        self.set_view_mode(preset or "custom", size=size)
 
     def zoom_step(self, up):
         """Strg + Mausrad wie im Windows-Explorer: Details → Liste → Symbole immer größer (und zurück)."""
