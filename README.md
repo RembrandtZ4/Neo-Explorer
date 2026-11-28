@@ -14,7 +14,7 @@ Written in Python with PySide6 (Qt 6), German interface.
 
 <sub>Demo screenshots – Neo11 look with [Neo11-Icons](https://github.com/RembrandtZ4/Neo11-Icons) / Demo-Screenshots im Neo11-Look</sub>
 
-## Features (1.2)
+## Features (1.3)
 
 - **This PC** page like Windows 11: every drive as a tile with a usage bar and free/total space (red when over 90 % full), network drives separately
 - **Zoom**: icon size slider in the status bar and Ctrl + mouse wheel (details → list → icons, 48–256 px); the preview pane grows with its width
@@ -30,7 +30,7 @@ Written in Python with PySide6 (Qt 6), German interface.
 - Windows 11 layout: back/forward/up, clickable address bar (click empty space to type a path), search box, command bar (New, Cut, Copy, Paste, Rename, Delete, Sort, View, More)
 - Sidebar: Start, Quick access (standard folders + your own pinned folders), This PC (all drives), Recycle Bin
 - Views: extra large / large / medium / small icons, details (Name, Date modified, Type, Size), natural sorting, folders first
-- Thumbnails for images (shared freedesktop cache, so Dolphin's thumbnails are reused)
+- Thumbnails for images, **videos** (with a small play badge) and **PDFs** – shared freedesktop cache, so Dolphin's thumbnails are reused. Videos need `ffmpegthumbnailer` or `ffmpeg`, PDFs need `poppler`
 - File actions: copy/move in the background with progress, conflict dialog (Replace / Skip / Keep both, for all), "Name - Kopie" when pasting into the same folder, drag & drop, rename inline (F2), recycle bin (Del), delete permanently (Shift+Del), new folder / text document
 - Clipboard compatible with Dolphin and other file managers
 - Windows shortcuts: F2, Del, Ctrl+C/X/V, Ctrl+A, Ctrl+Shift+N, Alt+←/→/↑, Backspace, F5, Ctrl+L, Ctrl+F, Ctrl+H, Ctrl+N, Alt+Enter
@@ -54,7 +54,7 @@ Remove: `sudo pacman -R neo-explorer`
 
 Ein Dateimanager für KDE Plasma, der aussieht und sich bedient wie der Explorer von Windows 11 – im dunklen Neo11-Silber-Look.
 
-## Funktionen (1.2)
+## Funktionen (1.3)
 
 - **Dieser PC** wie unter Windows 11: jedes Laufwerk als Kachel mit Füllbalken und freiem/gesamtem Speicher (rot ab 90 % belegt), Netzlaufwerke getrennt
 - **Zoom**: Regler für die Symbolgröße unten rechts und Strg + Mausrad (Details → Liste → Symbole, 48–256 px); das Vorschaufenster wächst mit seiner Breite
@@ -72,7 +72,7 @@ Alle Einstellungen: **⋯ → Optionen** (Strg+,).
 - Windows-11-Aufbau: Zurück/Vor/Hoch, anklickbare Adressleiste (in den leeren Bereich klicken, um einen Pfad einzutippen), Suchfeld, Befehlsleiste
 - Seitenleiste: Start, Schnellzugriff (Standardordner + eigene angeheftete Ordner), Dieser PC (alle Laufwerke), Papierkorb
 - Ansichten: extra große / große / mittelgroße / kleine Symbole, Details – Ordner zuerst, natürliche Sortierung
-- Vorschaubilder für Bilder (gemeinsamer Cache mit Dolphin)
+- Vorschaubilder für Bilder, **Videos** (mit kleinem Abspielsymbol) und **PDFs** – gemeinsamer Cache mit Dolphin. Videos brauchen `ffmpegthumbnailer` oder `ffmpeg`, PDFs brauchen `poppler`
 - Dateiaktionen: Kopieren/Verschieben im Hintergrund mit Fortschritt, Konfliktdialog (Ersetzen / Überspringen / Beide behalten), „Name - Kopie“, Drag & Drop, Umbenennen (F2), Papierkorb (Entf), endgültig löschen (Umschalt+Entf), neuer Ordner / Textdokument
 - Die gewohnten Windows-Tastenkürzel
 - Merkt sich Fenstergröße, Ansicht, Sortierung, versteckte Dateien und angeheftete Ordner

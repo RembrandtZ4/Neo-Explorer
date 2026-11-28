@@ -12,11 +12,11 @@ import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-from PySide6.QtCore import (QRectF, QCollator, QDir, QEvent, QFileInfo, QItemSelectionModel, QLocale, QMimeData,
+from PySide6.QtCore import (QPointF, QRectF, QCollator, QDir, QEvent, QFileInfo, QItemSelectionModel, QLocale, QMimeData,
                             QMimeDatabase, QModelIndex, QObject, QRunnable, QSettings, QSize, QSortFilterProxyModel,
                             QStandardPaths, QStorageInfo, Qt, QThread, QThreadPool, QTimer, QUrl, Signal)
 from PySide6.QtGui import (QAbstractFileIconProvider, QColor, QDesktopServices, QGuiApplication, QIcon, QImage,
-                           QFont, QImageReader, QKeySequence, QPalette, QPen, QPixmap, QShortcut)
+                           QFont, QImageReader, QKeySequence, QPainter, QPalette, QPen, QPixmap, QShortcut)
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
                                QFileSystemModel, QFormLayout, QFrame, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
                                QListView, QListWidget, QListWidgetItem, QMainWindow, QSizePolicy, QStyle, QMenu, QMessageBox, QPlainTextEdit, QProgressDialog,
@@ -26,7 +26,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComb
 
 APP_NAME = "Neo Explorer"
 APP_ID = "neoexplorer"
-VERSION = "1.2.1"
+VERSION = "1.3.0"
 
 LOCALE = QLocale(QLocale.German, QLocale.Germany)
 MIME_DB = QMimeDatabase()
@@ -35,6 +35,62 @@ THIS_PC = "computer:///"
 TRASH_FILES = os.path.join(QStandardPaths.writableLocation(QStandardPaths.GenericDataLocation), "Trash", "files")
 
 IMAGE_SUFFIXES = {bytes(f).decode().lower() for f in QImageReader.supportedImageFormats()} - {"pdf", "svg", "svgz"}
+VIDEO_SUFFIXES = {"mp4", "m4v", "mkv", "webm", "avi", "mov", "wmv", "flv", "mpg", "mpeg", "ts", "m2ts", "mts", "3gp", "ogv", "vob"}
+HAS_FFMPEGTHUMB = shutil.which("ffmpegthumbnailer") is not None
+HAS_FFMPEG = shutil.which("ffmpeg") is not None
+HAS_PDFTOPPM = shutil.which("pdftoppm") is not None
+THUMB_SUFFIXES = (IMAGE_SUFFIXES | (VIDEO_SUFFIXES if (HAS_FFMPEGTHUMB or HAS_FFMPEG) else set())
+                  | ({"pdf"} if HAS_PDFTOPPM else set()))
+
+
+def external_thumbnail(path, size=256):
+    """Vorschaubild für Videos (ffmpegthumbnailer/ffmpeg) und PDFs (pdftoppm). Gibt ein QImage zurück (evtl. leer)."""
+    import tempfile
+    suffix = Path(path).suffix[1:].lower()
+    with tempfile.TemporaryDirectory(prefix="neoexplorer-") as tmp:
+        out = Path(tmp) / "thumb.png"
+        try:
+            if suffix in VIDEO_SUFFIXES:
+                if HAS_FFMPEGTHUMB:
+                    subprocess.run(["ffmpegthumbnailer", "-i", path, "-o", str(out), "-s", str(size), "-t", "15%", "-c", "png"],
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
+                if not out.exists() and HAS_FFMPEG:
+                    # Bild bei 10 % der Laufzeit – ohne Laufzeit einfach nach 3 Sekunden
+                    dur = 0.0
+                    try:
+                        probe = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration",
+                                                "-of", "default=nw=1:nk=1", path], capture_output=True, text=True, timeout=15)
+                        dur = float(probe.stdout.strip() or 0)
+                    except (OSError, ValueError, subprocess.SubprocessError):
+                        pass
+                    pos = f"{dur * 0.1:.2f}" if dur > 0 else "3"
+                    subprocess.run(["ffmpeg", "-v", "error", "-ss", pos, "-i", path, "-frames:v", "1",
+                                    "-vf", f"scale={size}:{size}:force_original_aspect_ratio=decrease", "-y", str(out)],
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
+            elif suffix == "pdf" and HAS_PDFTOPPM:
+                subprocess.run(["pdftoppm", "-png", "-singlefile", "-f", "1", "-scale-to", str(size), path, str(out.with_suffix(""))],
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
+        except (OSError, subprocess.SubprocessError):
+            return QImage()
+        return QImage(str(out)) if out.exists() else QImage()
+
+
+def add_play_badge(img):
+    """Kleines Abspielsymbol unten links – so erkennt man Videos auf einen Blick."""
+    img = img.convertToFormat(QImage.Format_ARGB32_Premultiplied)
+    p = QPainter(img)
+    p.setRenderHint(QPainter.Antialiasing)
+    d = max(14, min(img.width(), img.height()) // 4)
+    r = QRectF(6, img.height() - d - 6, d, d)
+    p.setPen(Qt.NoPen)
+    p.setBrush(QColor(0, 0, 0, 150))
+    p.drawEllipse(r)
+    p.setBrush(QColor(255, 255, 255, 235))
+    c = r.center()
+    k = d * 0.22
+    p.drawPolygon([QPointF(c.x() - k * 0.8, c.y() - k), QPointF(c.x() - k * 0.8, c.y() + k), QPointF(c.x() + k * 1.1, c.y())])
+    p.end()
+    return img
 NET_FS = {"cifs", "smb3", "smbfs", "nfs", "nfs4", "fuse.sshfs", "fuse.kio-fuse", "fuse.rclone", "davfs", "fuse.davfs2"}
 NET_SCHEMES = ("smb", "sftp", "ftp", "ftps", "fish", "webdav", "webdavs", "nfs", "afc")
 KIOFUSE_RE = re.compile(r"^(/run/user/\d+/kio-fuse-[^/]+/)([^/]+)/(.*)$")
@@ -500,12 +556,15 @@ class ThumbJob(QRunnable):
             if not img.isNull() and img.text("Thumb::MTime") == str(mtime):
                 self.signals.ready.emit(path, img)
                 return
-        reader = QImageReader(path)
-        reader.setAutoTransform(True)
-        size = reader.size()
-        if size.isValid() and (size.width() > 256 or size.height() > 256):
-            reader.setScaledSize(size.scaled(256, 256, Qt.KeepAspectRatio))
-        img = reader.read()
+        if Path(path).suffix[1:].lower() in IMAGE_SUFFIXES:
+            reader = QImageReader(path)
+            reader.setAutoTransform(True)
+            size = reader.size()
+            if size.isValid() and (size.width() > 256 or size.height() > 256):
+                reader.setScaledSize(size.scaled(256, 256, Qt.KeepAspectRatio))
+            img = reader.read()
+        else:
+            img = external_thumbnail(path, 256)   # Videos und PDFs
         if img.isNull():
             return
         img.setText("Thumb::URI", uri)
@@ -538,6 +597,8 @@ class ThumbCache(QObject):
 
     def _ready(self, path, img):
         self.pending.discard(path)
+        if Path(path).suffix[1:].lower() in VIDEO_SUFFIXES:
+            img = add_play_badge(img)
         self.pixmaps[path] = QPixmap.fromImage(img)
         self.updated.emit(path)
 
@@ -629,7 +690,7 @@ class FileProxy(QSortFilterProxyModel):
             return int(Qt.AlignRight | Qt.AlignVCenter)
         elif role == Qt.DecorationRole and col == COL_NAME and self.thumbnails:
             path = self.fs.filePath(src)
-            if Path(path).suffix[1:].lower() in IMAGE_SUFFIXES and not self.fs.isDir(src):
+            if Path(path).suffix[1:].lower() in THUMB_SUFFIXES and not self.fs.isDir(src):
                 pm = self.thumbs.get(path)
                 if pm is not None:
                     return QIcon(pm)
@@ -959,6 +1020,15 @@ class PreviewPane(QWidget):
                     reader.setScaledSize(size.scaled(width, max_h, Qt.KeepAspectRatio))
             img = reader.read()
             if not img.isNull():
+                pm = QPixmap.fromImage(img)
+        elif not fi.isDir() and fi.suffix().lower() in THUMB_SUFFIXES:
+            # Video oder PDF: großes Vorschaubild (bei langsamen Dateien kurz warten)
+            img = external_thumbnail(path, min(512, max(width, max_h)))
+            if not img.isNull():
+                if img.width() > width or img.height() > max_h:
+                    img = img.scaled(width, max_h, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+                if fi.suffix().lower() in VIDEO_SUFFIXES:
+                    img = add_play_badge(img)
                 pm = QPixmap.fromImage(img)
         if pm is None:
             ic = icon if icon is not None and not icon.isNull() else theme_icon(
