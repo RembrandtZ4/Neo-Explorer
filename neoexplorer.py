@@ -26,7 +26,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComb
 
 APP_NAME = "Neo Explorer"
 APP_ID = "neoexplorer"
-VERSION = "1.2.5"
+VERSION = "1.2.6"
 
 LOCALE = QLocale(QLocale.German, QLocale.Germany)
 MIME_DB = QMimeDatabase()
@@ -738,6 +738,22 @@ class FileProxy(QSortFilterProxyModel):
     def flags(self, index):
         f = super().flags(index)
         return f | Qt.ItemIsEditable if index.isValid() and index.column() == 0 else f
+
+    # Ziehen & Ablegen: selbst erledigen (Ordner, andere Laufwerke, Fortschritt) statt QFileSystemModel
+    drop_handler = None
+
+    def canDropMimeData(self, data, action, row, column, parent):
+        return data.hasUrls() and self.drop_handler is not None
+
+    def dropMimeData(self, data, action, row, column, parent):
+        if not data.hasUrls() or self.drop_handler is None:
+            return False
+        target = None
+        if parent.isValid():
+            p = self.fs.filePath(self.mapToSource(parent))
+            if os.path.isdir(p):
+                target = p
+        return self.drop_handler(data, target)
 
 
 # ── Hintergrundarbeiten ───────────────────────────────────────────────────────
@@ -1474,6 +1490,7 @@ class Explorer(QMainWindow):
         self.fs.setRootPath("")
         self.thumbs = ThumbCache()
         self.proxy = FileProxy(self.fs, self.thumbs)
+        self.proxy.drop_handler = self.handle_drop
         self.fs.directoryLoaded.connect(lambda p: self.update_status() if p == self.current else None)
 
         central = QWidget()
@@ -1702,6 +1719,9 @@ class Explorer(QMainWindow):
         self.sidebar.setItemDelegate(SidebarDelegate(self))
         self.sidebar.itemClicked.connect(self._sidebar_clicked)
         self.sidebar.itemExpanded.connect(self._load_tree_children)
+        self.sidebar.setAcceptDrops(True)
+        self.sidebar.viewport().setAcceptDrops(True)
+        self.sidebar.setDragDropMode(QAbstractItemView.DropOnly)
         self.sidebar.setContextMenuPolicy(Qt.CustomContextMenu)
         self.sidebar.customContextMenuRequested.connect(self._sidebar_menu)
         self.sidebar.setMinimumWidth(170)
@@ -2720,6 +2740,32 @@ class Explorer(QMainWindow):
         if self.transfer(sources, target if isinstance(target, str) else self.current, move=cut) and cut:
             QGuiApplication.clipboard().clear()
 
+    def handle_drop(self, mime, target=None):
+        """Abgelegte Dateien/Ordner wie im Windows-Explorer verschieben oder kopieren:
+        gleiches Laufwerk → verschieben, anderes Laufwerk → kopieren; Umschalt erzwingt
+        Verschieben, Strg erzwingt Kopieren."""
+        target = target or self.current
+        if not target or target == THIS_PC or not os.path.isdir(target):
+            return False
+        sources = [u.toLocalFile() for u in mime.urls() if u.isLocalFile() and os.path.lexists(u.toLocalFile())]
+        sources = [p for p in sources if os.path.abspath(os.path.dirname(p.rstrip("/"))) != os.path.abspath(target)
+                   or QGuiApplication.keyboardModifiers() & Qt.ControlModifier]
+        if not sources:
+            return False
+        mods = QGuiApplication.keyboardModifiers()
+        if mods & Qt.ControlModifier:
+            move = False
+        elif mods & Qt.ShiftModifier:
+            move = True
+        else:
+            try:
+                move = os.stat(sources[0]).st_dev == os.stat(target).st_dev
+            except OSError:
+                move = False
+        # erst nach dem Ablegen starten, damit der Ziehvorgang sauber endet
+        QTimer.singleShot(0, lambda: self.transfer(sources, target, move))
+        return True
+
     def transfer(self, sources, target, move):
         if self.thread is not None:
             QMessageBox.information(self, APP_NAME, "Es läuft bereits ein Kopiervorgang.")
@@ -3007,6 +3053,28 @@ class Explorer(QMainWindow):
                 if dy:
                     self.zoom_step(dy > 0)
                 return True
+        if hasattr(self, "sidebar") and obj is self.sidebar.viewport() and t == QEvent.DragLeave:
+            self._sync_sidebar()
+            return False
+        if hasattr(self, "sidebar") and obj is self.sidebar.viewport() and t in (QEvent.DragEnter, QEvent.DragMove, QEvent.Drop):
+            it = self.sidebar.itemAt(ev.position().toPoint())
+            path = it.data(0, Qt.UserRole) if it is not None else None
+            ok = ev.mimeData().hasUrls() and isinstance(path, str) and path != THIS_PC and os.path.isdir(path)
+            if t == QEvent.Drop:
+                if ok:
+                    self.handle_drop(ev.mimeData(), path)
+                    ev.acceptProposedAction()
+                else:
+                    ev.ignore()
+                QTimer.singleShot(0, self._sync_sidebar)
+                return True
+            if ok or (t == QEvent.DragEnter and ev.mimeData().hasUrls()):
+                if ok and it is not None:
+                    self.sidebar.setCurrentItem(it)   # Ziel hervorheben
+                ev.acceptProposedAction()
+            else:
+                ev.ignore()
+            return True
         if (t == QEvent.MouseButtonPress and ev.button() == Qt.LeftButton and hasattr(self, "sidebar")
                 and obj is self.sidebar.viewport()):
             pos = ev.position().toPoint()
