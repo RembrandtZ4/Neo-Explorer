@@ -16,7 +16,7 @@ from PySide6.QtCore import (QPointF, QRect, QRectF, QCollator, QDir, QEvent, QFi
                             QMimeDatabase, QModelIndex, QObject, QRunnable, QSettings, QSize, QSortFilterProxyModel,
                             QStandardPaths, QStorageInfo, Qt, QThread, QThreadPool, QTimer, QUrl, Signal)
 from PySide6.QtGui import (QAbstractFileIconProvider, QColor, QDesktopServices, QGuiApplication, QIcon, QImage,
-                           QFont, QImageReader, QKeySequence, QPainter, QPalette, QPen, QPixmap, QShortcut)
+                           QDrag, QFont, QImageReader, QKeySequence, QPainter, QPalette, QPen, QPixmap, QShortcut)
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
                                QFileSystemModel, QFormLayout, QFrame, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
                                QListView, QListWidget, QListWidgetItem, QMainWindow, QSizePolicy, QStyle, QMenu, QMessageBox, QPlainTextEdit, QProgressDialog,
@@ -26,7 +26,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComb
 
 APP_NAME = "Neo Explorer"
 APP_ID = "neoexplorer"
-VERSION = "1.2.6"
+VERSION = "1.2.7"
 
 LOCALE = QLocale(QLocale.German, QLocale.Germany)
 MIME_DB = QMimeDatabase()
@@ -976,6 +976,24 @@ def chevron_rect(rect, depth):
     return QRect(rect.left() + 14 * depth + 1, rect.top(), 13, rect.height())
 
 
+class SidebarTree(QTreeWidget):
+    """Navigation: Ordner aus dem Baum lassen sich herausziehen (wie im Windows-Explorer)."""
+
+    def startDrag(self, actions):
+        it = self.currentItem()
+        path = it.data(0, Qt.UserRole) if it is not None else None
+        # Laufwerke, „Start“ und Schnellzugriff bleiben an ihrem Platz – nur Unterordner im Baum
+        if (it is None or not it.data(0, TREE_ROLE) or it.parent() is None or it.parent().data(0, HEADER_ROLE)
+                or not isinstance(path, str) or not os.path.isdir(path)):
+            return
+        md = QMimeData()
+        md.setUrls([QUrl.fromLocalFile(path)])
+        drag = QDrag(self)
+        drag.setMimeData(md)
+        drag.setPixmap(it.icon(0).pixmap(32, 32))
+        drag.exec(Qt.CopyAction | Qt.MoveAction, Qt.MoveAction)
+
+
 class SidebarDelegate(QStyledItemDelegate):
     def __init__(self, win):
         super().__init__()
@@ -1492,6 +1510,13 @@ class Explorer(QMainWindow):
         self.proxy = FileProxy(self.fs, self.thumbs)
         self.proxy.drop_handler = self.handle_drop
         self.fs.directoryLoaded.connect(lambda p: self.update_status() if p == self.current else None)
+        self._tree_timer = QTimer(self)
+        self._tree_timer.setSingleShot(True)
+        self._tree_timer.setInterval(300)
+        self._tree_timer.timeout.connect(self.refresh_tree)
+        self.fs.rowsInserted.connect(lambda *_: self._tree_timer.start())
+        self.fs.rowsRemoved.connect(lambda *_: self._tree_timer.start())
+        self.fs.fileRenamed.connect(lambda *_: self._tree_timer.start())
 
         central = QWidget()
         central.setObjectName("central")
@@ -1710,7 +1735,7 @@ class Explorer(QMainWindow):
         return f
 
     def _build_sidebar(self):
-        self.sidebar = QTreeWidget()
+        self.sidebar = SidebarTree()
         self.sidebar.setObjectName("sidebar")
         self.sidebar.setHeaderHidden(True)
         self.sidebar.setIndentation(0)
@@ -1721,7 +1746,8 @@ class Explorer(QMainWindow):
         self.sidebar.itemExpanded.connect(self._load_tree_children)
         self.sidebar.setAcceptDrops(True)
         self.sidebar.viewport().setAcceptDrops(True)
-        self.sidebar.setDragDropMode(QAbstractItemView.DropOnly)
+        self.sidebar.setDragEnabled(True)
+        self.sidebar.setDragDropMode(QAbstractItemView.DragDrop)
         self.sidebar.setContextMenuPolicy(Qt.CustomContextMenu)
         self.sidebar.customContextMenuRequested.connect(self._sidebar_menu)
         self.sidebar.setMinimumWidth(170)
@@ -1785,10 +1811,55 @@ class Explorer(QMainWindow):
             if item.child(i).data(0, DUMMY_ROLE):
                 item.removeChild(item.child(i))
         for e in self._subdirs(item.data(0, Qt.UserRole)):
-            icon = SPECIAL_DIRS.get(e.path, "folder")
-            child = self._sidebar_item(item, e.name, e.path, icon)
-            child.setData(0, TREE_ROLE, True)
-            self._add_dummy(child)
+            self._tree_child(item, e.name, e.path)
+
+    def _tree_child(self, parent, name, path, pos=None):
+        icon = SPECIAL_DIRS.get(path, "folder")
+        child = self._sidebar_item(parent, name, path, icon)
+        if pos is not None:
+            parent.removeChild(child)
+            parent.insertChild(pos, child)
+        child.setData(0, TREE_ROLE, True)
+        self._add_dummy(child)
+        return child
+
+    def refresh_tree(self):
+        """Ordnerbaum mit dem Dateisystem abgleichen (nach Verschieben, Umbenennen, Löschen …).
+        Aufgeklappte Ordner bleiben aufgeklappt."""
+        if not hasattr(self, "sidebar"):
+            return
+        stack = [self.sidebar.topLevelItem(i) for i in range(self.sidebar.topLevelItemCount())]
+        while stack:
+            it = stack.pop()
+            if it.data(0, HEADER_ROLE):
+                stack += [it.child(i) for i in range(it.childCount())]
+                continue
+            if not it.data(0, TREE_ROLE):
+                continue
+            path = it.data(0, Qt.UserRole)
+            if not isinstance(path, str):
+                continue
+            if it.data(0, LOADED_ROLE):
+                want = [(e.name, e.path) for e in self._subdirs(path)]
+                want_paths = {p for _n, p in want}
+                for i in reversed(range(it.childCount())):
+                    c = it.child(i)
+                    if c.data(0, Qt.UserRole) not in want_paths:
+                        it.removeChild(c)
+                have = {it.child(i).data(0, Qt.UserRole) for i in range(it.childCount())}
+                for pos, (name, p) in enumerate(want):
+                    if p not in have:
+                        self._tree_child(it, name, p, pos)
+                stack += [it.child(i) for i in range(it.childCount())]
+            else:
+                dummies = [it.child(i) for i in range(it.childCount()) if it.child(i).data(0, DUMMY_ROLE)]
+                has = self._has_subdirs(path)
+                if has and not dummies:
+                    self._add_dummy(it)
+                elif not has:
+                    for d in dummies:
+                        it.removeChild(d)
+        self._sync_sidebar()
 
     def _reveal_in_tree(self, path):
         """Wie Windows: Laufwerk/Start und alle Ordner bis zum geöffneten Ordner aufklappen."""
@@ -2837,6 +2908,7 @@ class Explorer(QMainWindow):
             self.progress.setLabelText(f"{done + 1} von {total}: {name}")
 
     def _job_finished(self, errors):
+        QTimer.singleShot(200, self.refresh_tree)
         self.thread.quit()
         self.thread.wait()
         self.thread = None
