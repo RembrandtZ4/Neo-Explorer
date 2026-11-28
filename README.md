@@ -14,7 +14,7 @@ Written in Python with PySide6 (Qt 6), German interface.
 
 <sub>Demo screenshots – Neo11 look with [Neo11-Icons](https://github.com/RembrandtZ4/Neo11-Icons) / Demo-Screenshots im Neo11-Look</sub>
 
-## Features (1.3)
+## Features (1.2)
 
 - **This PC** page like Windows 11: every drive as a tile with a usage bar and free/total space (red when over 90 % full), network drives separately
 - **Zoom**: icon size slider in the status bar and Ctrl + mouse wheel (details → list → icons, 48–256 px); the preview pane grows with its width
@@ -54,7 +54,7 @@ Remove: `sudo pacman -R neo-explorer`
 
 Ein Dateimanager für KDE Plasma, der aussieht und sich bedient wie der Explorer von Windows 11 – im dunklen Neo11-Silber-Look.
 
-## Funktionen (1.3)
+## Funktionen (1.2)
 
 - **Dieser PC** wie unter Windows 11: jedes Laufwerk als Kachel mit Füllbalken und freiem/gesamtem Speicher (rot ab 90 % belegt), Netzlaufwerke getrennt
 - **Zoom**: Regler für die Symbolgröße unten rechts und Strg + Mausrad (Details → Liste → Symbole, 48–256 px); das Vorschaufenster wächst mit seiner Breite
