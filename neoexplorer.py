@@ -26,7 +26,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComb
 
 APP_NAME = "Neo Explorer"
 APP_ID = "neoexplorer"
-VERSION = "1.2.7"
+VERSION = "1.2.8"
 
 LOCALE = QLocale(QLocale.German, QLocale.Germany)
 MIME_DB = QMimeDatabase()
@@ -122,7 +122,8 @@ DEFAULTS = {
     "previewPane": False,
     "viewMode": "details",
     "folderViews": True,
-    "expandToFolder": True,     # Navigation bis zum geöffneten Ordner aufklappen – wie Windows        # Ansicht (Details/Symbole/Größe) für jeden Ordner einzeln merken – wie Windows
+    "expandToFolder": True,
+    "personalFolders": True,    # Navigation: persönliche Ordner direkt oben statt „Start“ und „Schnellzugriff“     # Navigation bis zum geöffneten Ordner aufklappen – wie Windows        # Ansicht (Details/Symbole/Größe) für jeden Ordner einzeln merken – wie Windows
     "iconSize": 112,
 }
 
@@ -1385,6 +1386,7 @@ class OptionsDialog(QDialog):
         f.addRow("", check("foldersFirst", "Ordner vor Dateien anzeigen"))
         f.addRow("", check("folderViews", "Ansicht für jeden Ordner einzeln merken (wie Windows)"))
         f.addRow("", check("expandToFolder", "Navigationsbereich bis zum geöffneten Ordner erweitern (wie Windows)"))
+        f.addRow("", check("personalFolders", "Persönliche Ordner direkt anzeigen (ohne „Start“ und „Schnellzugriff“)"))
         f.addRow("", check("thumbnails", "Vorschaubilder statt Symbolen anzeigen"))
         f.addRow("", check("netThumbnails", "Vorschaubilder auch auf Netzlaufwerken"))
         f.addRow("", check("statusBar", "Statusleiste anzeigen"))
@@ -1871,6 +1873,9 @@ class Explorer(QMainWindow):
             it = stack.pop()
             p = it.data(0, Qt.UserRole)
             if it.data(0, TREE_ROLE) and (it.parent() is None or it.parent().data(0, HEADER_ROLE)):
+                # Ordner im persönlichen Bereich nicht über „System“ (/) aufklappen – das wäre ein riesiger Baum
+                if p == "/" and (path == HOME or path.startswith(HOME.rstrip("/") + "/")):
+                    continue
                 if isinstance(p, str) and (path == p or path.startswith(p.rstrip("/") + "/")) and len(p) > best_len:
                     best, best_len = it, len(p)
             if it.data(0, HEADER_ROLE):
@@ -1904,8 +1909,24 @@ class Explorer(QMainWindow):
                      if sb.topLevelItem(i).data(0, HEADER_ROLE) and not sb.topLevelItem(i).isExpanded()}
         sb.clear()
         cfg = self.cfg
-        self._tree_root(self._sidebar_item(sb, "Start", HOME, "user-home"))
-        if cfg["showQuick"]:
+        loc = QStandardPaths.writableLocation
+        personal = [("Desktop", loc(QStandardPaths.DesktopLocation), "neo11-nav-desktop|user-desktop"),
+                    ("Downloads", loc(QStandardPaths.DownloadLocation), "neo11-nav-downloads|folder-download"),
+                    ("Dokumente", loc(QStandardPaths.DocumentsLocation), "neo11-nav-documents|folder-documents"),
+                    ("Bilder", loc(QStandardPaths.PicturesLocation), "neo11-nav-pictures|folder-pictures"),
+                    ("Musik", loc(QStandardPaths.MusicLocation), "neo11-nav-music|folder-music"),
+                    ("Videos", loc(QStandardPaths.MoviesLocation), "neo11-nav-videos|folder-videos")]
+        if cfg["personalFolders"]:
+            # Wie im Windows-Explorer: die persönlichen Ordner direkt oben, darunter angeheftete Ordner
+            for label, path, icon in personal:
+                if path and os.path.isdir(path) and path != HOME:
+                    self._tree_root(self._sidebar_item(sb, label, path, icon))
+            for path in self.pinned():
+                it = self._tree_root(self._sidebar_item(sb, title_for(path), path, "folder"))
+                it.setData(0, PIN_ROLE, True)
+        else:
+            self._tree_root(self._sidebar_item(sb, "Start", HOME, "user-home"))
+        if cfg["showQuick"] and not cfg["personalFolders"]:
             self._sidebar_spacer()
             quick = self._sidebar_header("Schnellzugriff", "starred-symbolic|bookmarks|starred")
             loc = QStandardPaths.writableLocation

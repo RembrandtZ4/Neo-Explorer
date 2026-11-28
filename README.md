@@ -25,6 +25,7 @@ Written in Python with PySide6 (Qt 6), German interface.
 - **Light design** just for Neo Explorer (dark / light / follow system), 6 accent colours, font size, row spacing (compact / normal / spacious)
 - Optional: dark frame with **light lists** (sidebar, file list, preview)
 - **Drag & drop** like Windows: drag files and folders onto a folder, the navigation pane or another window, and folders out of the navigation tree – same drive moves, other drive copies (Shift = move, Ctrl = copy)
+- **Personal folders right at the top** of the navigation (Desktop, Downloads, Documents, Pictures, Music, Videos) with their own colored icons, plus your pinned folders – optionally the classic “Start” and “Quick access” instead
 - **Folder tree in the navigation pane** like Windows: drives and the home folder can be expanded, and the pane expands to the open folder automatically
 - **View per folder** like Windows: details, list or icon size are remembered for each folder; *View ▸ Apply this view to all folders* sets the default
 - **Sidebar**: adjustable spacing and separator lines between the sections, show/hide every section, collapse sections by clicking them
@@ -69,6 +70,7 @@ Ein Dateimanager für KDE Plasma, der aussieht und sich bedient wie der Explorer
 - **Helles Design** nur für Neo Explorer (dunkel / hell / wie das System), 6 Akzentfarben, Schriftgröße, Zeilenabstand (kompakt / normal / geräumig)
 - Optional: dunkler Rahmen mit **hellen Listen** (Seitenleiste, Dateiliste, Vorschau)
 - **Ziehen & Ablegen** wie bei Windows: Dateien und Ordner auf einen Ordner, in die Navigation oder in ein anderes Fenster ziehen, Ordner auch aus dem Navigationsbaum heraus – gleiches Laufwerk verschiebt, anderes Laufwerk kopiert (Umschalt = verschieben, Strg = kopieren)
+- **Persönliche Ordner direkt oben** in der Navigation (Desktop, Downloads, Dokumente, Bilder, Musik, Videos) mit eigenen farbigen Symbolen, dazu deine angehefteten Ordner – wahlweise klassisch mit „Start“ und „Schnellzugriff“
 - **Ordnerbaum im Navigationsbereich** wie bei Windows: Laufwerke und der persönliche Ordner lassen sich aufklappen, und die Navigation klappt automatisch bis zum geöffneten Ordner auf
 - **Ansicht je Ordner** wie bei Windows: Details, Liste oder Symbolgröße werden für jeden Ordner gemerkt; *Anzeigen ▸ Diese Ansicht für alle Ordner übernehmen* legt den Standard fest
 - **Seitenleiste**: einstellbarer Abstand und Trennlinien zwischen den Bereichen, jeder Bereich ein-/ausblendbar, Bereiche per Klick zuklappen
