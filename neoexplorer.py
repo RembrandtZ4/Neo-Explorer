@@ -12,7 +12,7 @@ import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-from PySide6.QtCore import (QPointF, QRectF, QCollator, QDir, QEvent, QFileInfo, QItemSelectionModel, QLocale, QMimeData,
+from PySide6.QtCore import (QPointF, QRect, QRectF, QCollator, QDir, QEvent, QFileInfo, QItemSelectionModel, QLocale, QMimeData,
                             QMimeDatabase, QModelIndex, QObject, QRunnable, QSettings, QSize, QSortFilterProxyModel,
                             QStandardPaths, QStorageInfo, Qt, QThread, QThreadPool, QTimer, QUrl, Signal)
 from PySide6.QtGui import (QAbstractFileIconProvider, QColor, QDesktopServices, QGuiApplication, QIcon, QImage,
@@ -26,7 +26,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComb
 
 APP_NAME = "Neo Explorer"
 APP_ID = "neoexplorer"
-VERSION = "1.2.4"
+VERSION = "1.2.5"
 
 LOCALE = QLocale(QLocale.German, QLocale.Germany)
 MIME_DB = QMimeDatabase()
@@ -121,7 +121,8 @@ DEFAULTS = {
     "statusBar": True,
     "previewPane": False,
     "viewMode": "details",
-    "folderViews": True,        # Ansicht (Details/Symbole/Größe) für jeden Ordner einzeln merken – wie Windows
+    "folderViews": True,
+    "expandToFolder": True,     # Navigation bis zum geöffneten Ordner aufklappen – wie Windows        # Ansicht (Details/Symbole/Größe) für jeden Ordner einzeln merken – wie Windows
     "iconSize": 112,
 }
 
@@ -940,6 +941,23 @@ NET_ROLE = Qt.UserRole + 2
 OWN_NET_ROLE = Qt.UserRole + 3
 ACTION_ROLE = Qt.UserRole + 4
 HEADER_ROLE = Qt.UserRole + 5
+TREE_ROLE = Qt.UserRole + 6     # Ordnerbaum in der Navigation (Start, Laufwerke und ihre Unterordner)
+DUMMY_ROLE = Qt.UserRole + 7    # Platzhalter, damit ein noch nicht geladener Ordner aufklappbar ist
+LOADED_ROLE = Qt.UserRole + 8
+
+
+def item_depth(index):
+    d = 0
+    p = index.parent()
+    while p.isValid():
+        d += 1
+        p = p.parent()
+    return d
+
+
+def chevron_rect(rect, depth):
+    """Bereich des Aufklapp-Pfeils eines Baum-Eintrags."""
+    return QRect(rect.left() + 14 * depth + 1, rect.top(), 13, rect.height())
 
 
 class SidebarDelegate(QStyledItemDelegate):
@@ -962,7 +980,29 @@ class SidebarDelegate(QStyledItemDelegate):
                 painter.drawLine(option.rect.left() + 8, y, option.rect.right() - 8, y)
                 painter.restore()
             return
-        if index.parent().isValid():  # Einrückung selbst zeichnen, damit die Markierung nicht links übersteht
+        depth = item_depth(index)
+        if index.data(TREE_ROLE):
+            # Baum wie im Windows-Explorer: Pfeil links, Einrückung je Ebene
+            full = QRect(option.rect)
+            option = QStyleOptionViewItem(option)
+            option.rect.adjust(14 * depth + 14, 0, 0, 0)
+            super().paint(painter, option, index)
+            model = index.model()
+            if model.rowCount(index) > 0:
+                painter.save()
+                painter.setRenderHint(QPainter.Antialiasing)
+                col = QColor(getattr(self.win, "pane_colors", DARK)["textDim"])
+                painter.setPen(QPen(col, 1.4, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+                r = chevron_rect(full, depth)
+                c = QPointF(r.center().x() + 0.5, r.center().y() + 0.5)
+                expanded = self.win.sidebar.isExpanded(index)
+                if expanded:
+                    painter.drawPolyline([QPointF(c.x() - 3.5, c.y() - 1.5), c + QPointF(0, 2), QPointF(c.x() + 3.5, c.y() - 1.5)])
+                else:
+                    painter.drawPolyline([QPointF(c.x() - 1.5, c.y() - 3.5), c + QPointF(2, 0), QPointF(c.x() - 1.5, c.y() + 3.5)])
+                painter.restore()
+            return
+        if depth:  # Einrückung selbst zeichnen, damit die Markierung nicht links übersteht
             option = QStyleOptionViewItem(option)
             option.rect.adjust(14, 0, 0, 0)
         super().paint(painter, option, index)
@@ -1310,6 +1350,7 @@ class OptionsDialog(QDialog):
         f.addRow("", check("showHidden", "Ausgeblendete Elemente anzeigen"))
         f.addRow("", check("foldersFirst", "Ordner vor Dateien anzeigen"))
         f.addRow("", check("folderViews", "Ansicht für jeden Ordner einzeln merken (wie Windows)"))
+        f.addRow("", check("expandToFolder", "Navigationsbereich bis zum geöffneten Ordner erweitern (wie Windows)"))
         f.addRow("", check("thumbnails", "Vorschaubilder statt Symbolen anzeigen"))
         f.addRow("", check("netThumbnails", "Vorschaubilder auch auf Netzlaufwerken"))
         f.addRow("", check("statusBar", "Statusleiste anzeigen"))
@@ -1660,6 +1701,7 @@ class Explorer(QMainWindow):
         self.sidebar.setRootIsDecorated(False)
         self.sidebar.setItemDelegate(SidebarDelegate(self))
         self.sidebar.itemClicked.connect(self._sidebar_clicked)
+        self.sidebar.itemExpanded.connect(self._load_tree_children)
         self.sidebar.setContextMenuPolicy(Qt.CustomContextMenu)
         self.sidebar.customContextMenuRequested.connect(self._sidebar_menu)
         self.sidebar.setMinimumWidth(170)
@@ -1680,6 +1722,86 @@ class Explorer(QMainWindow):
         it.setData(0, HEADER_ROLE, True)
         return it
 
+    # ── Ordnerbaum in der Navigation ──
+    def _subdirs(self, path):
+        try:
+            with os.scandir(path) as it:
+                dirs = [e for e in it if e.is_dir(follow_symlinks=True)
+                        and (self.cfg["showHidden"] or not e.name.startswith("."))]
+        except OSError:
+            return []
+        coll = QCollator(LOCALE)
+        coll.setNumericMode(True)
+        coll.setCaseSensitivity(Qt.CaseInsensitive)
+        return sorted(dirs, key=lambda e: coll.sortKey(e.name))
+
+    def _has_subdirs(self, path):
+        try:
+            with os.scandir(path) as it:
+                for e in it:
+                    if e.is_dir(follow_symlinks=True) and (self.cfg["showHidden"] or not e.name.startswith(".")):
+                        return True
+        except OSError:
+            pass
+        return False
+
+    def _tree_root(self, item):
+        item.setData(0, TREE_ROLE, True)
+        self._add_dummy(item)
+        return item
+
+    def _add_dummy(self, item):
+        path = item.data(0, Qt.UserRole)
+        if path and not is_network(path) and self._has_subdirs(path):
+            d = QTreeWidgetItem(item, [""])
+            d.setData(0, DUMMY_ROLE, True)
+            d.setFlags(Qt.NoItemFlags)
+
+    def _load_tree_children(self, item):
+        if not item.data(0, TREE_ROLE) or item.data(0, LOADED_ROLE):
+            return
+        item.setData(0, LOADED_ROLE, True)
+        for i in reversed(range(item.childCount())):
+            if item.child(i).data(0, DUMMY_ROLE):
+                item.removeChild(item.child(i))
+        for e in self._subdirs(item.data(0, Qt.UserRole)):
+            icon = SPECIAL_DIRS.get(e.path, "folder")
+            child = self._sidebar_item(item, e.name, e.path, icon)
+            child.setData(0, TREE_ROLE, True)
+            self._add_dummy(child)
+
+    def _reveal_in_tree(self, path):
+        """Wie Windows: Laufwerk/Start und alle Ordner bis zum geöffneten Ordner aufklappen."""
+        if not self.cfg["expandToFolder"] or not path or path == THIS_PC or is_network(path):
+            return None
+        best, best_len = None, -1
+        stack = [self.sidebar.topLevelItem(i) for i in range(self.sidebar.topLevelItemCount())]
+        while stack:
+            it = stack.pop()
+            p = it.data(0, Qt.UserRole)
+            if it.data(0, TREE_ROLE) and (it.parent() is None or it.parent().data(0, HEADER_ROLE)):
+                if isinstance(p, str) and (path == p or path.startswith(p.rstrip("/") + "/")) and len(p) > best_len:
+                    best, best_len = it, len(p)
+            if it.data(0, HEADER_ROLE):
+                stack += [it.child(i) for i in range(it.childCount())]
+        if best is None:
+            return None
+        node = best
+        while node.data(0, Qt.UserRole) != path:
+            self._load_tree_children(node)
+            node.setExpanded(True)
+            nxt = None
+            for i in range(node.childCount()):
+                c = node.child(i)
+                cp = c.data(0, Qt.UserRole)
+                if isinstance(cp, str) and (path == cp or path.startswith(cp.rstrip("/") + "/")):
+                    nxt = c
+                    break
+            if nxt is None:
+                return node
+            node = nxt
+        return node
+
     def _sidebar_spacer(self):
         it = QTreeWidgetItem(self.sidebar, [""])
         it.setFlags(Qt.NoItemFlags)
@@ -1691,7 +1813,7 @@ class Explorer(QMainWindow):
                      if sb.topLevelItem(i).data(0, HEADER_ROLE) and not sb.topLevelItem(i).isExpanded()}
         sb.clear()
         cfg = self.cfg
-        self._sidebar_item(sb, "Start", HOME, "user-home")
+        self._tree_root(self._sidebar_item(sb, "Start", HOME, "user-home"))
         if cfg["showQuick"]:
             self._sidebar_spacer()
             quick = self._sidebar_header("Schnellzugriff", "starred-symbolic|bookmarks|starred")
@@ -1724,8 +1846,8 @@ class Explorer(QMainWindow):
                 name = "System" if rp == "/" else volume_name(st)
                 icon = ("drive-harddisk-root|drive-harddisk" if rp == "/" else "folder-network|network-server" if net else
                         "drive-removable-media|drive-harddisk" if rp.startswith(("/run/media", "/media")) else "drive-harddisk")
-                self._sidebar_item(pc, name, rp, icon,
-                                   f"{rp}\n{human_size(st.bytesFree())} frei von {human_size(st.bytesTotal())}")
+                self._tree_root(self._sidebar_item(pc, name, rp, icon,
+                                   f"{rp}\n{human_size(st.bytesFree())} frei von {human_size(st.bytesTotal())}"))
         if cfg["showNetwork"]:
             self._sidebar_spacer()
             netroot = self._sidebar_header("Netzwerk", "network-workgroup|network-wired|folder-network")
@@ -1746,11 +1868,10 @@ class Explorer(QMainWindow):
         if cfg["showTrash"]:
             self._sidebar_spacer()
             self._sidebar_item(sb, "Papierkorb", TRASH_FILES, "user-trash")
-        sb.expandAll()
         for i in range(sb.topLevelItemCount()):
             it = sb.topLevelItem(i)
-            if it.text(0) in collapsed:
-                it.setExpanded(False)
+            if it.data(0, HEADER_ROLE):
+                it.setExpanded(it.text(0) not in collapsed)
         self._sync_sidebar()
 
     def pinned(self):
@@ -2176,6 +2297,14 @@ class Explorer(QMainWindow):
         self.update_preview()
 
     def _sync_sidebar(self):
+        node = self._reveal_in_tree(self.current)
+        if node is not None and node.data(0, Qt.UserRole) == self.current:
+            self.sidebar.blockSignals(True)
+            self.sidebar.clearSelection()
+            node.setSelected(True)
+            self.sidebar.blockSignals(False)
+            self.sidebar.scrollToItem(node)
+            return
         self.sidebar.blockSignals(True)
         self.sidebar.clearSelection()
         stack = [self.sidebar.topLevelItem(i) for i in range(self.sidebar.topLevelItemCount())]
@@ -2878,6 +3007,16 @@ class Explorer(QMainWindow):
                 if dy:
                     self.zoom_step(dy > 0)
                 return True
+        if (t == QEvent.MouseButtonPress and ev.button() == Qt.LeftButton and hasattr(self, "sidebar")
+                and obj is self.sidebar.viewport()):
+            pos = ev.position().toPoint()
+            it = self.sidebar.itemAt(pos)
+            if it is not None and it.data(0, TREE_ROLE) and it.childCount() > 0:
+                idx = self.sidebar.indexFromItem(it)
+                r = chevron_rect(self.sidebar.visualItemRect(it), item_depth(idx))
+                if r.adjusted(-3, 0, 3, 0).contains(pos):
+                    it.setExpanded(not it.isExpanded())
+                    return True
         if t == QEvent.MouseButtonPress and ev.button() in (Qt.BackButton, Qt.ForwardButton):
             w = obj if isinstance(obj, QWidget) else None
             if w is not None and w.window() is self:
