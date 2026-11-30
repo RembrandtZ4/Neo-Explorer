@@ -21,12 +21,12 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComb
                                QFileSystemModel, QFormLayout, QFrame, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
                                QListView, QListWidget, QListWidgetItem, QMainWindow, QSizePolicy, QStyle, QMenu, QMessageBox, QPlainTextEdit, QProgressDialog,
                                QSlider, QSpinBox, QSplitter, QStackedWidget, QStyledItemDelegate,
-                               QStyleOptionViewItem, QTabBar, QTabWidget, QToolButton, QTreeView, QTreeWidget, QTreeWidgetItem,
+                               QStyleOptionViewItem, QTabBar, QTabWidget, QToolButton, QTreeView, QTreeWidget, QTreeWidgetItem, QWidgetAction,
                                QVBoxLayout, QWidget)
 
 APP_NAME = "Neo Explorer"
 APP_ID = "neoexplorer"
-VERSION = "1.2.8"
+VERSION = "1.2.9"
 
 LOCALE = QLocale(QLocale.German, QLocale.Germany)
 MIME_DB = QMimeDatabase()
@@ -123,7 +123,9 @@ DEFAULTS = {
     "viewMode": "details",
     "folderViews": True,
     "expandToFolder": True,
-    "personalFolders": True,    # Navigation: persönliche Ordner direkt oben statt „Start“ und „Schnellzugriff“     # Navigation bis zum geöffneten Ordner aufklappen – wie Windows        # Ansicht (Details/Symbole/Größe) für jeden Ordner einzeln merken – wie Windows
+    "personalFolders": True,
+    "ctxStyle": "win11",        # Kontextmenü: win11 (kompakt mit Symbolleiste) | classic (alles in einer Liste)
+    "ctxItems": "openwith,newtab,pin,terminal,copypath,properties",   # Einträge im Windows-11-Menü    # Navigation: persönliche Ordner direkt oben statt „Start“ und „Schnellzugriff“     # Navigation bis zum geöffneten Ordner aufklappen – wie Windows        # Ansicht (Details/Symbole/Größe) für jeden Ordner einzeln merken – wie Windows
     "iconSize": 112,
 }
 
@@ -203,6 +205,9 @@ QWidget#preview { background: %(side)s; }
 QPlainTextEdit { background: %(base)s; border: 1px solid %(border)s; border-radius: 6px; padding: 4px; }
 QMenu { background: %(menu)s; border: 1px solid %(menuBorder)s; border-radius: 8px; padding: 5px; }
 QMenu::item { padding: 6px 26px 6px 10px; border-radius: 4px; }
+QMenu QToolButton#ctxbtn { border: none; border-radius: 5px; padding: 6px; background: transparent; }
+QMenu QToolButton#ctxbtn:hover { background: %(hover2)s; }
+QMenu QToolButton#ctxbtn:disabled { opacity: 0.4; }
 QMenu::item:selected { background: %(hover2)s; }
 QMenu::item:disabled { color: %(textOff)s; }
 QMenu::separator { height: 1px; background: %(menuBorder)s; margin: 4px 6px; }
@@ -963,6 +968,19 @@ DUMMY_ROLE = Qt.UserRole + 7    # Platzhalter, damit ein noch nicht geladener Or
 LOADED_ROLE = Qt.UserRole + 8
 
 
+def round_menu(menu):
+    """Menüs mit runden Ecken wie bei Windows 11: Fenster durchsichtig, Hintergrund malt das Stylesheet."""
+    if not menu.testAttribute(Qt.WA_TranslucentBackground):
+        menu.setAttribute(Qt.WA_TranslucentBackground, True)
+        menu.setWindowFlags(menu.windowFlags() | Qt.FramelessWindowHint | Qt.NoDropShadowWindowHint)
+    return menu
+
+
+CTX_ITEMS = [("openwith", "Öffnen mit"), ("newtab", "In neuem Tab öffnen"), ("newwindow", "In neuem Fenster öffnen"),
+             ("pin", "An Schnellzugriff anheften"), ("terminal", "Im Terminal öffnen"),
+             ("copypath", "Als Pfad kopieren"), ("properties", "Eigenschaften")]
+
+
 def item_depth(index):
     d = 0
     p = index.parent()
@@ -1377,6 +1395,28 @@ class OptionsDialog(QDialog):
         f.addRow("", check("showNetwork", "Netzwerk"))
         f.addRow("", check("showTrash", "Papierkorb"))
         tabs.addTab(w, "Seitenleiste")
+
+        # Kontextmenü (Rechtsklick)
+        w, f = page()
+        f.addRow("Stil:", combo("ctxStyle", [("win11", "Windows 11 – kompakt, Symbolleiste oben, „Weitere Optionen“"),
+                                             ("classic", "Klassisch – alle Einträge in einer Liste")]))
+        chosen = set(cfg["ctxItems"].split(","))
+        boxes = {}
+
+        def save_items():
+            self.set("ctxItems", ",".join(k for k, _l in CTX_ITEMS if boxes[k].isChecked()))
+        for i, (key, label) in enumerate(CTX_ITEMS):
+            c = QCheckBox(label)
+            c.setChecked(key in chosen)
+            c.toggled.connect(lambda _v: save_items())
+            boxes[key] = c
+            f.addRow("Einträge:" if i == 0 else "", c)
+        hint = QLabel("Ausschneiden, Kopieren, Umbenennen und Löschen stehen immer als Symbole oben im Menü. "
+                      "Alles andere findest du unter „Weitere Optionen anzeigen“.")
+        hint.setWordWrap(True)
+        hint.setObjectName("dim")
+        f.addRow("", hint)
+        tabs.addTab(w, "Kontextmenü")
 
         w, f = page()
         f.addRow("Öffnen mit:", combo("singleClick", [(False, "Doppelklick"), (True, "Einfachklick")]))
@@ -3061,9 +3101,16 @@ class Explorer(QMainWindow):
         self.fill_sidebar()
 
     # ── Rechtsklickmenü ──
-    def context_menu(self, view, pos):
+    def context_menu(self, view, pos, classic=False):
         idx = view.indexAt(pos)
-        m = QMenu(self)
+        if idx.isValid():
+            sm = view.selectionModel()
+            if not sm.isSelected(idx):
+                sm.select(idx, QItemSelectionModel.SelectionFlag.ClearAndSelect | QItemSelectionModel.SelectionFlag.Rows)
+                sm.setCurrentIndex(idx, QItemSelectionModel.SelectionFlag.NoUpdate)
+        if self.cfg["ctxStyle"] == "win11" and not classic:
+            return self.context_menu_win11(view, pos, idx.isValid())
+        m = round_menu(QMenu(self))
         if idx.isValid():
             sm = view.selectionModel()
             if not sm.isSelected(idx):
@@ -3131,6 +3178,97 @@ class Explorer(QMainWindow):
             m.addAction(theme_icon("document-properties"), "Eigenschaften", lambda: self.properties([self.current]))
         m.exec(view.viewport().mapToGlobal(pos))
 
+    def _ctx_button_row(self, menu, buttons):
+        """Symbolleiste oben im Menü (Ausschneiden, Kopieren, Umbenennen, Löschen …) wie bei Windows 11."""
+        row = QWidget()
+        lay = QHBoxLayout(row)
+        lay.setContentsMargins(4, 2, 4, 2)
+        lay.setSpacing(2)
+        for icon, tip, fn, enabled in buttons:
+            b = QToolButton()
+            b.setObjectName("ctxbtn")
+            b.setIcon(theme_icon(*icon.split("|")))
+            b.setIconSize(QSize(18, 18))
+            b.setToolTip(tip)
+            b.setEnabled(enabled)
+            b.clicked.connect(lambda _c=False, f=fn: (menu.close(), f()))
+            lay.addWidget(b)
+        lay.addStretch(1)
+        wa = QWidgetAction(menu)
+        wa.setDefaultWidget(row)
+        menu.addAction(wa)
+        menu.addSeparator()
+
+    def context_menu_win11(self, view, pos, on_item):
+        """Kompaktes Kontextmenü wie im Windows-11-Explorer – „Weitere Optionen anzeigen“ öffnet das volle Menü."""
+        m = round_menu(QMenu(self))
+        items = set(self.cfg["ctxItems"].split(","))
+        md = QGuiApplication.clipboard().mimeData()
+        can_paste = bool(md and md.hasUrls())
+        gpos = view.viewport().mapToGlobal(pos)
+        if on_item:
+            sel = self.selected_paths()
+            first = sel[0]
+            one = len(sel) == 1
+            self._ctx_button_row(m, [("edit-cut", "Ausschneiden (Strg+X)", self.cut, True),
+                                     ("edit-copy", "Kopieren (Strg+C)", self.copy, True),
+                                     ("edit-rename|document-edit", "Umbenennen (F2)", self.rename, one),
+                                     ("edit-delete", "Löschen (Entf)", self.trash, True)])
+            a = m.addAction(theme_icon("document-open"), "Öffnen", self.open_selected)
+            f = a.font()
+            f.setBold(True)
+            a.setFont(f)
+            if "openwith" in items and one and not os.path.isdir(first):
+                ow = m.addMenu(theme_icon("document-open"), "Öffnen mit")
+                for name, icon, exe, _fid in desktop_apps_for(first)[:15]:
+                    ow.addAction(theme_icon(icon, "application-x-executable"), name,
+                                 lambda e=exe, p=first: launch_desktop_exec(e, p))
+                ow.addSeparator()
+                ow.addAction(theme_icon("document-open"), "Anderes Programm …", lambda: self.open_with(first))
+            if one and os.path.isdir(first):
+                if "newtab" in items:
+                    m.addAction(theme_icon("tab-new"), "In neuem Tab öffnen", lambda: self.add_tab(first))
+                if "newwindow" in items:
+                    m.addAction(theme_icon("window-new"), "In neuem Fenster öffnen", lambda: self.new_window(first))
+                if "pin" in items and first not in self.pinned():
+                    m.addAction(theme_icon("window-pin"), "An Schnellzugriff anheften", lambda: self.pin(first))
+                if "terminal" in items:
+                    m.addAction(theme_icon("utilities-terminal"), "Im Terminal öffnen", lambda: self.open_terminal(first))
+                if can_paste:
+                    m.addAction(theme_icon("edit-paste"), "In diesen Ordner einfügen", lambda: self.paste(first))
+            if "copypath" in items and one:
+                m.addAction(theme_icon("edit-copy-path", "edit-copy"), "Als Pfad kopieren",
+                            lambda: QGuiApplication.clipboard().setText(remote_url(first) or first))
+            if "properties" in items:
+                m.addAction(theme_icon("document-properties"), "Eigenschaften", self.properties)
+        else:
+            view.clearSelection()
+            self._ctx_button_row(m, [("edit-paste", "Einfügen (Strg+V)", self.paste, can_paste)])
+            new = m.addMenu(theme_icon("list-add"), "Neu")
+            new.addAction(theme_icon("folder-new"), "Ordner", self.new_folder)
+            new.addAction(theme_icon("text-plain", "text-x-generic"), "Textdokument", self.new_text_file)
+            view_m = m.addMenu(theme_icon("view-list-icons"), "Anzeigen")
+            for a in self.view_actions.values():
+                view_m.addAction(a)
+            sort_m = m.addMenu(theme_icon("view-sort", "view-sort-ascending"), "Sortieren nach")
+            for a in self.sort_actions.values():
+                sort_m.addAction(a)
+            sort_m.addSeparator()
+            sort_m.addAction(self.act_asc)
+            sort_m.addAction(self.act_desc)
+            m.addAction(theme_icon("view-refresh"), "Aktualisieren", self.refresh)
+            if "terminal" in items:
+                m.addAction(theme_icon("utilities-terminal"), "Im Terminal öffnen", self.open_terminal)
+            if "properties" in items:
+                m.addAction(theme_icon("document-properties"), "Eigenschaften", lambda: self.properties([self.current]))
+        m.addSeparator()
+        m.addAction(theme_icon("view-more-horizontal-symbolic", "view-more-symbolic", "overflow-menu"),
+                    "Weitere Optionen anzeigen", lambda: QTimer.singleShot(0, lambda: self._ctx_more(view, pos)))
+        m.exec(gpos)
+
+    def _ctx_more(self, view, pos):
+        self.context_menu(view, pos, classic=True)
+
     def about(self):
         QMessageBox.about(self, f"Über {APP_NAME}",
                           f"<b>{APP_NAME} {VERSION}</b><br>Dateimanager im Stil des Windows-11-Explorers für KDE Plasma."
@@ -3140,6 +3278,9 @@ class Explorer(QMainWindow):
     # ── Ereignisse ──
     def eventFilter(self, obj, ev):
         t = ev.type()
+        if t == QEvent.Polish and isinstance(obj, QMenu):
+            round_menu(obj)
+            return False
         if t == QEvent.Wheel and ev.modifiers() & Qt.ControlModifier and self.current != THIS_PC:
             if any(obj is v.viewport() for v in (getattr(self, "details", None), getattr(self, "icons", None)) if v is not None):
                 dy = ev.angleDelta().y()

@@ -24,6 +24,7 @@ Written in Python with PySide6 (Qt 6), German interface.
 - **Network**: type `smb://server/share`, `\\server\share` or `sftp://user@host` into the address bar, save network places in the sidebar; places from Dolphin are picked up automatically (uses kio-fuse, passwords via KWallet)
 - **Light design** just for Neo Explorer (dark / light / follow system), 6 accent colours, font size, row spacing (compact / normal / spacious)
 - Optional: dark frame with **light lists** (sidebar, file list, preview)
+- **Windows 11 context menu** with rounded corners: cut, copy, rename and delete as icons at the top, a short list below and “Show more options” for the full menu – entries selectable in the options, or the classic menu
 - **Drag & drop** like Windows: drag files and folders onto a folder, the navigation pane or another window, and folders out of the navigation tree – same drive moves, other drive copies (Shift = move, Ctrl = copy)
 - **Personal folders right at the top** of the navigation (Desktop, Downloads, Documents, Pictures, Music, Videos) with their own colored icons, plus your pinned folders – optionally the classic “Start” and “Quick access” instead
 - **Folder tree in the navigation pane** like Windows: drives and the home folder can be expanded, and the pane expands to the open folder automatically
@@ -69,6 +70,7 @@ Ein Dateimanager für KDE Plasma, der aussieht und sich bedient wie der Explorer
 - **Netzwerk**: `smb://server/freigabe`, `\\server\freigabe` oder `sftp://benutzer@server` in die Adressleiste tippen, Netzwerkorte in der Seitenleiste speichern; Orte aus Dolphin werden automatisch übernommen (über kio-fuse, Passwörter in KWallet)
 - **Helles Design** nur für Neo Explorer (dunkel / hell / wie das System), 6 Akzentfarben, Schriftgröße, Zeilenabstand (kompakt / normal / geräumig)
 - Optional: dunkler Rahmen mit **hellen Listen** (Seitenleiste, Dateiliste, Vorschau)
+- **Kontextmenü wie Windows 11** mit runden Ecken: Ausschneiden, Kopieren, Umbenennen und Löschen als Symbole oben, darunter eine kurze Liste und „Weitere Optionen anzeigen“ für das volle Menü – Einträge in den Optionen wählbar, oder das klassische Menü
 - **Ziehen & Ablegen** wie bei Windows: Dateien und Ordner auf einen Ordner, in die Navigation oder in ein anderes Fenster ziehen, Ordner auch aus dem Navigationsbaum heraus – gleiches Laufwerk verschiebt, anderes Laufwerk kopiert (Umschalt = verschieben, Strg = kopieren)
 - **Persönliche Ordner direkt oben** in der Navigation (Desktop, Downloads, Dokumente, Bilder, Musik, Videos) mit eigenen farbigen Symbolen, dazu deine angehefteten Ordner – wahlweise klassisch mit „Start“ und „Schnellzugriff“
 - **Ordnerbaum im Navigationsbereich** wie bei Windows: Laufwerke und der persönliche Ordner lassen sich aufklappen, und die Navigation klappt automatisch bis zum geöffneten Ordner auf
