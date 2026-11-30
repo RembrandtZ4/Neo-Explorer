@@ -12,21 +12,21 @@ import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-from PySide6.QtCore import (QPointF, QRect, QRectF, QCollator, QDir, QEvent, QFileInfo, QItemSelectionModel, QLocale, QMimeData,
+from PySide6.QtCore import (QPoint, QPointF, QRect, QRectF, QCollator, QDir, QEvent, QFileInfo, QItemSelection, QItemSelectionModel, QLocale, QMimeData,
                             QMimeDatabase, QModelIndex, QObject, QRunnable, QSettings, QSize, QSortFilterProxyModel,
                             QStandardPaths, QStorageInfo, Qt, QThread, QThreadPool, QTimer, QUrl, Signal)
 from PySide6.QtGui import (QAbstractFileIconProvider, QColor, QDesktopServices, QGuiApplication, QIcon, QImage,
                            QDrag, QFont, QImageReader, QKeySequence, QPainter, QPalette, QPen, QPixmap, QShortcut)
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
                                QFileSystemModel, QFormLayout, QFrame, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
-                               QListView, QListWidget, QListWidgetItem, QMainWindow, QSizePolicy, QStyle, QMenu, QMessageBox, QPlainTextEdit, QProgressDialog,
+                               QListView, QListWidget, QListWidgetItem, QMainWindow, QSizePolicy, QStyle, QMenu, QMessageBox, QPlainTextEdit, QProgressDialog, QPushButton,
                                QSlider, QSpinBox, QSplitter, QStackedWidget, QStyledItemDelegate,
                                QStyleOptionViewItem, QTabBar, QTabWidget, QToolButton, QTreeView, QTreeWidget, QTreeWidgetItem, QWidgetAction,
                                QVBoxLayout, QWidget)
 
 APP_NAME = "Neo Explorer"
 APP_ID = "neoexplorer"
-VERSION = "1.2.10"
+VERSION = "1.2.11"
 
 LOCALE = QLocale(QLocale.German, QLocale.Germany)
 MIME_DB = QMimeDatabase()
@@ -127,7 +127,15 @@ DEFAULTS = {
     "ctxStyle": "win11",        # Kontextmenü: win11 (kompakt mit Symbolleiste) | classic (alles in einer Liste)
     "ctxItems": "openwith,newtab,pin,terminal,copypath,properties",   # Einträge im Windows-11-Menü    # Navigation: persönliche Ordner direkt oben statt „Start“ und „Schnellzugriff“     # Navigation bis zum geöffneten Ordner aufklappen – wie Windows        # Ansicht (Details/Symbole/Größe) für jeden Ordner einzeln merken – wie Windows
     "iconSize": 112,
+    "ctxCustom": "",            # eigene Kontextmenü-Einträge (JSON); leer = Vorgaben (MediaInfo, Kate)
+    "serviceMenus": True,       # Aktionen aus KDE-Dienstmenüs (kio/servicemenus) anzeigen – wie in Dolphin
 }
+
+CTX_CUSTOM_DEFAULT = [
+    {"name": "Mit MediaInfo öffnen", "cmd": "mediainfo-gui %F", "types": "audio/*;video/*", "icon": "mediainfo"},
+    {"name": "Mit Kate öffnen", "cmd": "kate %F",
+     "types": "text/*;application/json;application/xml;application/x-shellscript;application/x-desktop", "icon": "kate"},
+]
 
 ACCENTS = {  # Name, Farbe auf dunklem Grund, Farbe auf hellem Grund
     "silver": ("Silber (Neo11)", "#a8a8a8", "#7a7a7a"),
@@ -371,6 +379,280 @@ def launch_desktop_exec(exe, path):
     if not used:
         out.append(path)
     return run_detached(out)
+
+
+def expand_exec(exe, paths):
+    """Befehl aus Exec-Zeile bauen: %f/%u je Datei (mehrere Aufrufe), %F/%U alle auf einmal."""
+    import shlex
+    try:
+        parts = shlex.split(exe)
+    except ValueError:
+        parts = exe.split()
+    multi = any("%F" in p or "%U" in p for p in parts)
+    single = any("%f" in p or "%u" in p for p in parts)
+    groups = [paths] if multi or not single else [[p] for p in paths]
+    cmds = []
+    for group in groups:
+        out, used = [], False
+        for part in parts:
+            if part in ("%f", "%F"):
+                out += group
+                used = True
+            elif part in ("%u", "%U"):
+                out += [QUrl.fromLocalFile(p).toString() for p in group]
+                used = True
+            elif part in ("%i", "%c", "%k", "%n", "%N", "%d", "%D"):
+                continue
+            elif re.search(r"%[fFuU]", part):             # z. B. sh -c "programm %f" (Dienstmenüs)
+                urls = lambda: " ".join(shlex.quote(QUrl.fromLocalFile(p).toString()) for p in group)
+                files = " ".join(shlex.quote(p) for p in group)
+                part = re.sub(r"%[fF]", lambda _m: files, part)
+                part = re.sub(r"%[uU]", lambda _m: urls(), part)
+                out.append(part.replace("%%", "%"))
+                used = True
+            else:
+                out.append(part.replace("%%", "%"))
+        if not used:
+            out += group
+        cmds.append(out)
+    return cmds
+
+
+def run_exec(exe, paths):
+    ok = True
+    for cmd in expand_exec(exe, paths):
+        ok = run_detached(cmd) and ok
+    return ok
+
+
+def types_match(types, path):
+    """Passt eine Datei zu „audio/*;video/*;.nfo;inode/directory;all/allfiles“?"""
+    is_dir = os.path.isdir(path)
+    mt = MIME_DB.mimeTypeForFile(path)
+    names = {mt.name(), *mt.allAncestors()}
+    for t in (t.strip() for t in re.split(r"[;,]", types or "") if t.strip()):
+        if t in ("*", "all/all"):
+            return True
+        if t == "all/allfiles":
+            if not is_dir:
+                return True
+            continue
+        if t.startswith("."):
+            if not is_dir and path.lower().endswith(t.lower()):
+                return True
+            continue
+        if t.endswith("/*"):
+            if any(n.startswith(t[:-1]) for n in names):
+                return True
+            continue
+        if t in names:
+            return True
+    return False
+
+
+def custom_ctx_entries(cfg):
+    raw = cfg["ctxCustom"]
+    try:
+        entries = json.loads(raw) if raw else CTX_CUSTOM_DEFAULT
+    except ValueError:
+        entries = CTX_CUSTOM_DEFAULT
+    return [e for e in entries if isinstance(e, dict) and e.get("name") and e.get("cmd")]
+
+
+def program_of(exe):
+    import shlex
+    try:
+        return shlex.split(exe)[0]
+    except (ValueError, IndexError):
+        return ""
+
+
+def custom_actions_for(cfg, paths):
+    """Eigene Einträge, die zu allen markierten Dateien passen und deren Programm installiert ist."""
+    out = []
+    for e in custom_ctx_entries(cfg):
+        prog = program_of(e["cmd"])
+        if not prog or not shutil.which(prog):
+            continue
+        if all(types_match(e.get("types", "*"), p) for p in paths):
+            out.append(e)
+    return out
+
+
+_SERVICE_MENUS = None
+
+
+def service_menus():
+    """KDE-Dienstmenüs (wie in Dolphin): [(Datei-Eintrag, [Aktionen])] – einmal eingelesen."""
+    global _SERVICE_MENUS
+    if _SERVICE_MENUS is not None:
+        return _SERVICE_MENUS
+    data = Path(QStandardPaths.writableLocation(QStandardPaths.GenericDataLocation))
+    dirs = [data / "kio/servicemenus", data / "kservices5/ServiceMenus"]
+    for d in os.environ.get("XDG_DATA_DIRS", "/usr/local/share:/usr/share").split(":"):
+        if d:
+            dirs += [Path(d) / "kio/servicemenus", Path(d) / "kservices5/ServiceMenus"]
+    lang = (QLocale.system().name() or "de").split("_")[0]
+    found, seen = [], set()
+    for d in dirs:
+        if not d.is_dir():
+            continue
+        for f in sorted(d.glob("*.desktop")):
+            if f.name in seen:
+                continue
+            seen.add(f.name)
+            sections, cur = {}, None
+            try:
+                for line in f.read_text(errors="replace").splitlines():
+                    line = line.strip()
+                    if line.startswith("[") and line.endswith("]"):
+                        cur = sections.setdefault(line[1:-1], {})
+                    elif cur is not None and "=" in line and not line.startswith("#"):
+                        k, v = line.split("=", 1)
+                        cur.setdefault(k.strip(), v.strip())
+            except OSError:
+                continue
+            head = sections.get("Desktop Entry", {})
+            if head.get("Hidden") == "true":
+                continue
+            types = head.get("MimeType") or head.get("X-KDE-ServiceTypes", "")
+            types = ";".join(t for t in re.split(r"[;,]", types) if t and not t.startswith("KonqPopupMenu"))
+            acts = []
+            for a in [a for a in head.get("Actions", "").split(";") if a]:
+                sec = sections.get(f"Desktop Action {a}", {})
+                if not sec.get("Exec"):
+                    continue
+                name = sec.get(f"Name[{lang}]") or sec.get("Name") or a
+                acts.append({"name": name, "icon": sec.get("Icon", ""), "cmd": sec["Exec"]})
+            if acts and types:
+                sub = head.get(f"X-KDE-Submenu[{lang}]") or head.get("X-KDE-Submenu", "")
+                found.append({"types": types, "submenu": sub, "actions": acts,
+                              "min": int(head.get("X-KDE-MinNumberOfUrls", "0") or 0),
+                              "max": int(head.get("X-KDE-MaxNumberOfUrls", "0") or 0)})
+    _SERVICE_MENUS = found
+    return found
+
+
+def add_extra_actions(win, menu, paths):
+    """Eigene Einträge direkt ins Menü; KDE-Dienstmenüs (falls an) als Untermenü „Aktionen“."""
+    if not paths:
+        return
+    for e in custom_actions_for(win.cfg, paths):
+        menu.addAction(theme_icon(e.get("icon", ""), program_of(e["cmd"]), "application-x-executable"), e["name"],
+                       lambda c=e["cmd"], p=list(paths): run_exec(c, p))
+    if not win.cfg["serviceMenus"]:
+        return
+    groups = []
+    for sm in service_menus():
+        if sm["min"] and len(paths) < sm["min"] or sm["max"] and len(paths) > sm["max"]:
+            continue
+        if all(types_match(sm["types"], p) for p in paths):
+            groups.append(sm)
+    if not groups:
+        return
+    sub = menu.addMenu(theme_icon("system-run", "application-x-executable"), "Aktionen")
+    for sm in groups:
+        target = sub.addMenu(sm["submenu"]) if sm["submenu"] else sub
+        for a in sm["actions"]:
+            target.addAction(theme_icon(a["icon"], "application-x-executable"), a["name"],
+                             lambda c=a["cmd"], p=list(paths): run_exec(c, p))
+
+
+class _BandOverlay(QWidget):
+    """Sichtbarer Auswahlrahmen (Akzentfarbe, halb durchsichtig)."""
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.setAttribute(Qt.WA_TransparentForMouseEvents)
+        self.hide()
+
+    def paintEvent(self, _e):
+        c = self.palette().color(QPalette.Highlight)
+        p = QPainter(self)
+        fill = QColor(c)
+        fill.setAlpha(55)
+        p.fillRect(self.rect(), fill)
+        line = QColor(c)
+        line.setAlpha(200)
+        p.setPen(QPen(line, 1))
+        p.drawRect(self.rect().adjusted(0, 0, -1, -1))
+
+
+class RubberBand(QObject):
+    """Rahmen aufziehen zum Markieren – in der Symbol- und in der Detailansicht (dort ab den Spalten
+    neben dem Namen oder dem freien Bereich, wie im Windows-Explorer)."""
+
+    def __init__(self, view):
+        super().__init__(view)
+        self.v = view
+        self.overlay = _BandOverlay(view.viewport())
+        self.start = None
+        self.active = False
+        self.base = None
+        view.viewport().installEventFilter(self)
+
+    def _offset(self):
+        return QPoint(self.v.horizontalScrollBar().value(), self.v.verticalScrollBar().value())
+
+    def _can_start(self, pos):
+        idx = self.v.indexAt(pos)
+        if not idx.isValid():
+            return True
+        return isinstance(self.v, QTreeView) and idx.column() != COL_NAME
+
+    def eventFilter(self, obj, ev):
+        t = ev.type()
+        if t == QEvent.MouseButtonPress and ev.button() == Qt.LeftButton:
+            pos = ev.position().toPoint()
+            self.active = False
+            self.start = (pos + self._offset()) if self._can_start(pos) and not ev.modifiers() & Qt.ShiftModifier else None
+            return False
+        if t == QEvent.MouseMove and self.start is not None and ev.buttons() & Qt.LeftButton:
+            pos = ev.position().toPoint()
+            if not self.active:
+                if (pos + self._offset() - self.start).manhattanLength() < 5:
+                    return False
+                self.active = True
+                sm = self.v.selectionModel()
+                self.base = QItemSelection(sm.selection()) if ev.modifiers() & Qt.ControlModifier else QItemSelection()
+                self.overlay.show()
+                self.overlay.raise_()
+            self._autoscroll(pos)
+            self._update(pos)
+            return True
+        if t == QEvent.MouseButtonRelease and ev.button() == Qt.LeftButton:
+            was = self.active
+            self.start, self.active = None, False
+            self.overlay.hide()
+            return was
+        return False
+
+    def _autoscroll(self, pos):
+        vp = self.v.viewport().rect()
+        sb = self.v.verticalScrollBar()
+        if pos.y() < vp.top() + 8:
+            sb.setValue(sb.value() - 20)
+        elif pos.y() > vp.bottom() - 8:
+            sb.setValue(sb.value() + 20)
+
+    def _update(self, pos):
+        off = self._offset()
+        a = self.start - off
+        r = QRect(a, pos).normalized()
+        self.overlay.setGeometry(r.intersected(self.v.viewport().rect().adjusted(0, 0, 1, 1)))
+        model = self.v.model()
+        root = self.v.rootIndex()
+        sel = QItemSelection(self.base)
+        last = model.columnCount(root) - 1
+        for row in range(model.rowCount(root)):
+            idx = model.index(row, 0, root)
+            vr = self.v.visualRect(idx)
+            if isinstance(self.v, QTreeView):
+                vr = QRect(0, vr.top(), self.v.viewport().width(), vr.height())
+            if vr.isValid() and vr.intersects(r):
+                sel.select(idx, model.index(row, last, root))
+        sm = self.v.selectionModel()
+        sm.select(sel, QItemSelectionModel.SelectionFlag.ClearAndSelect)
 
 
 class Runner(QThread):
@@ -1416,6 +1698,89 @@ class OptionsDialog(QDialog):
         hint.setWordWrap(True)
         hint.setObjectName("dim")
         f.addRow("", hint)
+
+        # Eigene Einträge (z. B. „Mit MediaInfo öffnen“ für Audio/Video, „Mit Kate öffnen“ für Text)
+        custom = [dict(e) for e in custom_ctx_entries(cfg)]
+        lst = QListWidget()
+        lst.setMinimumHeight(110)
+
+        def fill_custom():
+            lst.clear()
+            for e in custom:
+                ok = bool(shutil.which(program_of(e["cmd"])))
+                it = QListWidgetItem(theme_icon(e.get("icon", ""), program_of(e["cmd"]), "application-x-executable"),
+                                     f"{e['name']}   –   {e.get('types') or 'alle Dateien'}"
+                                     + ("" if ok else "   (Programm nicht installiert)"))
+                lst.addItem(it)
+
+        def save_custom():
+            self.set("ctxCustom", json.dumps(custom, ensure_ascii=False))
+            fill_custom()
+
+        def edit_entry(e=None):
+            d = QDialog(self)
+            d.setWindowTitle("Eintrag bearbeiten" if e else "Eintrag hinzufügen")
+            fl = QFormLayout(d)
+            name = QLineEdit((e or {}).get("name", ""))
+            cmd = QLineEdit((e or {}).get("cmd", ""))
+            types = QLineEdit((e or {}).get("types", ""))
+            icon = QLineEdit((e or {}).get("icon", ""))
+            name.setPlaceholderText("Mit MediaInfo öffnen")
+            cmd.setPlaceholderText("mediainfo-gui %F")
+            types.setPlaceholderText("audio/*;video/*   oder   .txt;.log   (leer = alle Dateien)")
+            icon.setPlaceholderText("mediainfo   (Symbolname, optional)")
+            fl.addRow("Name:", name)
+            fl.addRow("Befehl:", cmd)
+            fl.addRow("Dateitypen:", types)
+            fl.addRow("Symbol:", icon)
+            tip = QLabel("%f = eine Datei (bei mehreren je ein Aufruf), %F = alle markierten Dateien auf einmal. "
+                         "Dateitypen: MIME-Typen wie text/* oder Endungen wie .nfo, getrennt mit ;")
+            tip.setWordWrap(True)
+            tip.setObjectName("dim")
+            fl.addRow("", tip)
+            bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+            bb.accepted.connect(d.accept)
+            bb.rejected.connect(d.reject)
+            fl.addRow(bb)
+            d.resize(520, d.sizeHint().height())
+            if d.exec() != QDialog.Accepted or not name.text().strip() or not cmd.text().strip():
+                return None
+            return {"name": name.text().strip(), "cmd": cmd.text().strip(),
+                    "types": types.text().strip(), "icon": icon.text().strip()}
+
+        def add():
+            e = edit_entry()
+            if e:
+                custom.append(e)
+                save_custom()
+
+        def change():
+            r = lst.currentRow()
+            if 0 <= r < len(custom):
+                e = edit_entry(custom[r])
+                if e:
+                    custom[r] = e
+                    save_custom()
+
+        def remove():
+            r = lst.currentRow()
+            if 0 <= r < len(custom):
+                del custom[r]
+                save_custom()
+
+        lst.itemDoubleClicked.connect(lambda _it: change())
+        btns = QHBoxLayout()
+        for label, fn in (("Hinzufügen …", add), ("Bearbeiten …", change), ("Entfernen", remove)):
+            b = QPushButton(label)
+            b.clicked.connect(fn)
+            btns.addWidget(b)
+        btns.addStretch(1)
+        box = QVBoxLayout()
+        box.addWidget(lst)
+        box.addLayout(btns)
+        fill_custom()
+        f.addRow("Eigene Einträge:", box)
+        f.addRow("", check("serviceMenus", "Aktionen aus KDE-Dienstmenüs anzeigen (wie in Dolphin, unter „Aktionen“)"))
         tabs.addTab(w, "Kontextmenü")
 
         w, f = page()
@@ -2105,6 +2470,7 @@ class Explorer(QMainWindow):
         v.selectionModel().selectionChanged.connect(self.update_preview)
         v.installEventFilter(self)
         v.viewport().installEventFilter(self)
+        v._band = RubberBand(v)                   # sichtbarer Auswahlrahmen
 
     def _clicked(self, idx):
         if self.cfg["singleClick"] and QApplication.keyboardModifiers() == Qt.NoModifier:
@@ -3147,6 +3513,7 @@ class Explorer(QMainWindow):
                     ow.addAction("Keine passenden Programme gefunden").setEnabled(False)
                 ow.addSeparator()
                 ow.addAction(theme_icon("document-open"), "Standardprogramm", lambda: self.open_with(first))
+            add_extra_actions(self, m, sel)
             if len(sel) == 1 and os.path.isdir(first):
                 m.addAction(theme_icon("tab-new"), "In neuem Tab öffnen", lambda: self.add_tab(first))
                 m.addAction(theme_icon("window-new"), "In neuem Fenster öffnen", lambda: self.new_window(first))
@@ -3240,6 +3607,9 @@ class Explorer(QMainWindow):
                                  lambda e=exe, p=first: launch_desktop_exec(e, p))
                 ow.addSeparator()
                 ow.addAction(theme_icon("document-open"), "Anderes Programm …", lambda: self.open_with(first))
+            for e in custom_actions_for(self.cfg, sel):
+                m.addAction(theme_icon(e.get("icon", ""), program_of(e["cmd"]), "application-x-executable"), e["name"],
+                            lambda c=e["cmd"], p=list(sel): run_exec(c, p))
             if one and os.path.isdir(first):
                 if "newtab" in items:
                     m.addAction(theme_icon("tab-new"), "In neuem Tab öffnen", lambda: self.add_tab(first))
