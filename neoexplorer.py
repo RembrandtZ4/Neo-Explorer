@@ -22,14 +22,14 @@ from PySide6.QtGui import (QAbstractFileIconProvider, QColor, QDesktopServices, 
                            QStandardItem, QStandardItemModel)
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
                                QFileIconProvider, QFileSystemModel, QFormLayout, QFrame, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
-                               QListView, QListWidget, QListWidgetItem, QMainWindow, QSizePolicy, QStyle, QMenu, QMessageBox, QPlainTextEdit, QProgressDialog, QPushButton,
+                               QListView, QListWidget, QListWidgetItem, QMainWindow, QSizePolicy, QStyle, QMenu, QMessageBox, QPlainTextEdit, QProgressBar, QProgressDialog, QPushButton,
                                QSlider, QSpinBox, QSplitter, QStackedWidget, QStyledItemDelegate,
                                QStyleOptionViewItem, QTabBar, QTabWidget, QToolButton, QTreeView, QTreeWidget, QTreeWidgetItem, QWidgetAction,
                                QVBoxLayout, QWidget)
 
 APP_NAME = "Neo Explorer"
 APP_ID = "neoexplorer"
-VERSION = "1.2.15"
+VERSION = "1.2.16"
 
 LOCALE = QLocale(QLocale.German, QLocale.Germany)
 MIME_DB = QMimeDatabase()
@@ -118,6 +118,9 @@ DEFAULTS = {
     "galleryFolders": "",       # weitere Ordner für den Katalog, durch | getrennt
     "searchSub": True,          # Suche schließt Unterordner ein (wie Windows)
     "tabDragOut": True,         # Tab aus der Leiste ziehen → eigenes Fenster
+    "copyDisplay": "own",       # Fortschritt: "own" = eigenes Fenster, "system" = KDE-Benachrichtigung (kioclient)
+    "copyQueue": True,          # weitere Aufträge in die Warteschlange statt gleichzeitig
+    "copyVerify": False,        # nach dem Kopieren mit Prüfsumme kontrollieren
     "showPC": True,
     "showNetwork": True,
     "showTrash": True,
@@ -1729,6 +1732,450 @@ class FileWorker(QObject):
         self.finished.emit(errors)
 
 
+# ── Kopieren wie TeraCopy: Warteschlange, Tempo, Restzeit, Pause, Prüfen ─────
+
+CHUNK = 4 * 1024 * 1024
+
+
+def fmt_eta(sec):
+    if sec is None or sec < 0 or sec > 360000:
+        return "–"
+    sec = int(sec)
+    if sec < 60:
+        return f"{sec} s"
+    if sec < 3600:
+        return f"{sec // 60}:{sec % 60:02d} min"
+    return f"{sec // 3600}:{sec % 3600 // 60:02d} h"
+
+
+def drop_cache(fd):
+    """Seiten aus dem Zwischenspeicher werfen, damit beim Prüfen wirklich von der Platte gelesen wird."""
+    try:
+        os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_DONTNEED)
+    except (AttributeError, OSError):
+        pass
+
+
+def file_hash(path, engine=None):
+    h = hashlib.blake2b(digest_size=32)
+    with open(path, "rb") as f:
+        drop_cache(f.fileno())
+        while True:
+            if engine is not None:
+                engine.pause_ev.wait()
+                if engine.cancel_task or engine.skip_file:
+                    return None
+            b = f.read(CHUNK)
+            if not b:
+                break
+            h.update(b)
+            if engine is not None:
+                engine._verified(len(b))
+    return h.hexdigest()
+
+
+class SkipFile(Exception):
+    pass
+
+
+class CancelTask(Exception):
+    pass
+
+
+class CopyEngine(QThread):
+    """Arbeitet eine Warteschlange von Kopier-/Verschiebeaufträgen nacheinander ab."""
+    status = Signal(dict)
+    task_done = Signal(dict)     # move, done, errors, verify_failed, verified, cancelled
+    queue_changed = Signal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        import threading
+        from collections import deque
+        self.lock = threading.Lock()
+        self.queue = deque()
+        self.pause_ev = threading.Event()
+        self.pause_ev.set()
+        self.cancel_task = self.cancel_all = self.skip_file = False
+        self.verify = False
+        self.current = None
+        self._snap = {}
+        self._last_emit = 0.0
+
+    # Steuerung (aus dem GUI-Thread)
+    def add(self, jobs, move, verify, target):
+        with self.lock:
+            self.queue.append({"jobs": jobs, "move": move, "verify": verify, "target": target})
+        self.queue_changed.emit()
+        if not self.isRunning():
+            self.cancel_all = False
+            self.start()
+
+    def pending(self):
+        with self.lock:
+            return list(self.queue)
+
+    def remove_pending(self, i):
+        with self.lock:
+            if 0 <= i < len(self.queue):
+                del self.queue[i]
+        self.queue_changed.emit()
+
+    def set_paused(self, paused):
+        (self.pause_ev.clear if paused else self.pause_ev.set)()
+
+    def paused(self):
+        return not self.pause_ev.is_set()
+
+    def cancel(self, everything=False):
+        if everything:
+            with self.lock:
+                self.queue.clear()
+            self.cancel_all = True
+            self.queue_changed.emit()
+        self.cancel_task = True
+        self.pause_ev.set()
+
+    def busy(self):
+        return self.isRunning()
+
+    # Arbeit (im Hintergrund)
+    def run(self):
+        while True:
+            with self.lock:
+                if not self.queue or self.cancel_all:
+                    self.current = None
+                    return
+                task = self.queue.popleft()
+                self.current = task
+            self.queue_changed.emit()
+            self.cancel_task = self.skip_file = False
+            self.verify = task["verify"]
+            self._run_task(task)
+
+    def _emit(self, force=False):
+        now = time.monotonic()
+        if not force and now - self._last_emit < 0.12:
+            return
+        self._last_emit = now
+        s = self._snap
+        el = max(0.001, now - s["start"] - s["paused_for"])
+        moved = s["bytes_done"] + s["verify_done"]
+        speed = moved / el
+        rest = (s["bytes_total"] - s["bytes_done"]) + (s["verify_total"] - s["verify_done"])
+        snap = dict(s, speed=speed, eta=(rest / speed) if speed > 1 else None, paused=self.paused(),
+                    queued=len(self.queue))
+        self.status.emit(snap)
+
+    def _verified(self, n):
+        self._snap["verify_done"] += n
+        self._emit()
+
+    def _plan(self, jobs, move):
+        """Aufträge in einzelne Dateien zerlegen. Verschieben auf demselben Laufwerk = Umbenennen."""
+        plan, total = [], 0
+        for src, dst in jobs:
+            if self.cancel_task:
+                break
+            try:
+                same_dev = os.stat(src, follow_symlinks=False).st_dev == os.stat(os.path.dirname(dst) or "/").st_dev
+            except OSError:
+                same_dev = False
+            if move and same_dev:
+                plan.append((src, dst, "rename", []))
+                continue
+            items = []
+            if os.path.isdir(src) and not os.path.islink(src):
+                items.append(("dir", src, dst, 0))
+                for folder, dirs, files in os.walk(src):
+                    rel = os.path.relpath(folder, src)
+                    base = dst if rel == "." else os.path.join(dst, rel)
+                    for d in list(dirs):
+                        sp = os.path.join(folder, d)
+                        if os.path.islink(sp):
+                            items.append(("link", sp, os.path.join(base, d), 0))
+                            dirs.remove(d)
+                        else:
+                            items.append(("dir", sp, os.path.join(base, d), 0))
+                    for f in files:
+                        sp = os.path.join(folder, f)
+                        if os.path.islink(sp):
+                            items.append(("link", sp, os.path.join(base, f), 0))
+                        else:
+                            try:
+                                n = os.path.getsize(sp)
+                            except OSError:
+                                n = 0
+                            items.append(("file", sp, os.path.join(base, f), n))
+                            total += n
+            elif os.path.islink(src):
+                items.append(("link", src, dst, 0))
+            else:
+                n = os.path.getsize(src) if os.path.exists(src) else 0
+                items.append(("file", src, dst, n))
+                total += n
+            plan.append((src, dst, "copy", items))
+        return plan, total
+
+    def _run_task(self, task):
+        move, jobs = task["move"], task["jobs"]
+        res = {"move": move, "done": [], "errors": [], "verify_failed": [], "verified": 0, "cancelled": False,
+               "target": task["target"]}
+        self._snap = {"move": move, "target": task["target"], "name": "Wird vorbereitet …", "src": "",
+                      "file_done": 0, "file_total": 0, "bytes_done": 0, "bytes_total": 0, "files_done": 0,
+                      "files_total": 0, "verify_done": 0, "verify_total": 0, "verifying": False,
+                      "start": time.monotonic(), "paused_for": 0.0}
+        self._emit(True)
+        plan, total = self._plan(jobs, move)
+        nfiles = sum(1 for _s, _d, kind, items in plan for it in items if it[0] == "file") + \
+            sum(1 for _s, _d, kind, _i in plan if kind == "rename")
+        self._snap.update(bytes_total=total, files_total=nfiles,
+                          verify_total=total if self.verify else 0, start=time.monotonic())
+        for src, dst, kind, items in plan:
+            if self.cancel_task:
+                res["cancelled"] = True
+                break
+            try:
+                if os.path.lexists(dst) and os.path.abspath(src) != os.path.abspath(dst):
+                    if os.path.isdir(dst) and not os.path.islink(dst):
+                        shutil.rmtree(dst)
+                    else:
+                        os.remove(dst)
+                if kind == "rename":
+                    self._snap.update(name=os.path.basename(src), src=src)
+                    os.rename(src, dst)
+                    self._snap["files_done"] += 1
+                    res["done"].append((src, dst))
+                    self._emit()
+                    continue
+                ok = self._copy_items(items, res)
+                if ok and move:
+                    if os.path.isdir(src) and not os.path.islink(src):
+                        shutil.rmtree(src)
+                    else:
+                        os.remove(src)
+                if ok:
+                    res["done"].append((src, dst))
+            except CancelTask:
+                res["cancelled"] = True
+                break
+            except Exception as e:  # noqa: BLE001
+                res["errors"].append(f"{os.path.basename(src)}: {e}")
+        self._snap["name"] = ""
+        self._emit(True)
+        self.task_done.emit(res)
+
+    def _copy_items(self, items, res):
+        ok = True
+        dirs = []
+        for kind, sp, dp, size in items:
+            if self.cancel_task:
+                raise CancelTask()
+            try:
+                if kind == "dir":
+                    os.makedirs(dp, exist_ok=True)
+                    dirs.append((sp, dp))
+                elif kind == "link":
+                    if os.path.lexists(dp):
+                        os.remove(dp)
+                    os.symlink(os.readlink(sp), dp)
+                else:
+                    self._copy_file(sp, dp, size, res)
+            except SkipFile:
+                ok = False
+                res["errors"].append(f"{os.path.basename(sp)}: übersprungen")
+                try:
+                    os.remove(dp)
+                except OSError:
+                    pass
+                self.skip_file = False
+            except CancelTask:
+                try:
+                    if kind == "file":
+                        os.remove(dp)
+                except OSError:
+                    pass
+                raise
+            except Exception as e:  # noqa: BLE001
+                ok = False
+                res["errors"].append(f"{os.path.basename(sp)}: {e}")
+        for sp, dp in reversed(dirs):
+            try:
+                shutil.copystat(sp, dp)
+            except OSError:
+                pass
+        return ok
+
+    def _copy_file(self, sp, dp, size, res):
+        s = self._snap
+        s.update(name=os.path.basename(sp), src=sp, file_done=0, file_total=size, verifying=False)
+        self._emit(True)
+        h = hashlib.blake2b(digest_size=32) if self.verify else None
+        with open(sp, "rb") as fi, open(dp, "wb") as fo:
+            while True:
+                if not self.pause_ev.is_set():
+                    t0 = time.monotonic()
+                    self._emit(True)
+                    self.pause_ev.wait()
+                    s["paused_for"] += time.monotonic() - t0
+                if self.cancel_task:
+                    raise CancelTask()
+                if self.skip_file:
+                    raise SkipFile()
+                b = fi.read(CHUNK)
+                if not b:
+                    break
+                fo.write(b)
+                if h is not None:
+                    h.update(b)
+                s["file_done"] += len(b)
+                s["bytes_done"] += len(b)
+                self._emit()
+            if h is not None:
+                fo.flush()
+                os.fsync(fo.fileno())
+                drop_cache(fo.fileno())
+        shutil.copystat(sp, dp, follow_symlinks=False)
+        s["files_done"] += 1
+        if h is not None:
+            s["verifying"] = True
+            self._emit(True)
+            got = file_hash(dp, self)
+            if got is None:
+                if self.cancel_task:
+                    raise CancelTask()
+                raise SkipFile()
+            if got != h.hexdigest():
+                res["verify_failed"].append(dp)
+            else:
+                res["verified"] += 1
+            s["verifying"] = False
+
+
+class CopyWindow(QDialog):
+    """Eigenes Fortschrittsfenster: Datei, Gesamtfortschritt, Tempo, Restzeit, Warteschlange."""
+
+    def __init__(self, explorer, engine):
+        super().__init__(explorer)
+        self.ex, self.engine = explorer, engine
+        self.setWindowTitle("Kopieren")
+        self.setWindowFlag(Qt.WindowContextHelpButtonHint, False)
+        self.setModal(False)
+        self.setMinimumWidth(520)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(18, 16, 18, 14)
+        lay.setSpacing(6)
+        self.head = QLabel("Wird vorbereitet …")
+        f = self.head.font()
+        f.setPointSizeF(f.pointSizeF() * 1.25)
+        self.head.setFont(f)
+        lay.addWidget(self.head)
+        self.route = QLabel()
+        self.route.setObjectName("dim")
+        self.route.setWordWrap(True)
+        lay.addWidget(self.route)
+        self.total = QProgressBar()
+        self.total.setRange(0, 1000)
+        self.total.setTextVisible(False)
+        self.total.setFixedHeight(10)
+        lay.addWidget(self.total)
+        self.info = QLabel()
+        lay.addWidget(self.info)
+        self.file = QLabel()
+        self.file.setObjectName("dim")
+        lay.addWidget(self.file)
+        self.filebar = QProgressBar()
+        self.filebar.setRange(0, 1000)
+        self.filebar.setTextVisible(False)
+        self.filebar.setFixedHeight(4)
+        lay.addWidget(self.filebar)
+        self.verify = QCheckBox("Nach dem Kopieren prüfen (Prüfsumme, von der Platte gelesen)")
+        self.verify.setChecked(explorer.cfg["copyVerify"])
+        self.verify.toggled.connect(self._verify_toggled)
+        lay.addWidget(self.verify)
+        self.queue_label = QLabel("Warteschlange")
+        self.queue_label.setObjectName("dim")
+        lay.addWidget(self.queue_label)
+        self.queue = QListWidget()
+        self.queue.setMaximumHeight(110)
+        self.queue.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.queue.customContextMenuRequested.connect(self._queue_menu)
+        lay.addWidget(self.queue)
+        row = QHBoxLayout()
+        self.btn_pause = QPushButton("Anhalten")
+        self.btn_pause.clicked.connect(self._toggle_pause)
+        self.btn_skip = QPushButton("Datei überspringen")
+        self.btn_skip.clicked.connect(lambda: setattr(self.engine, "skip_file", True))
+        self.btn_cancel = QPushButton("Abbrechen")
+        self.btn_cancel.clicked.connect(lambda: self.engine.cancel())
+        self.btn_all = QPushButton("Alle abbrechen")
+        self.btn_all.clicked.connect(lambda: self.engine.cancel(everything=True))
+        row.addWidget(self.btn_pause)
+        row.addWidget(self.btn_skip)
+        row.addStretch(1)
+        row.addWidget(self.btn_cancel)
+        row.addWidget(self.btn_all)
+        lay.addLayout(row)
+        engine.status.connect(self.update_status)
+        engine.queue_changed.connect(self.fill_queue)
+        self.fill_queue()
+
+    def _verify_toggled(self, on):
+        self.engine.verify = on
+        self.ex.cfg["copyVerify"] = on
+
+    def _toggle_pause(self):
+        p = not self.engine.paused()
+        self.engine.set_paused(p)
+        self.btn_pause.setText("Fortsetzen" if p else "Anhalten")
+
+    def _queue_menu(self, pos):
+        it = self.queue.itemAt(pos)
+        if it is None:
+            return
+        m = QMenu(self)
+        m.addAction("Aus der Warteschlange entfernen", lambda: self.engine.remove_pending(self.queue.row(it)))
+        m.exec(self.queue.viewport().mapToGlobal(pos))
+
+    def fill_queue(self):
+        self.queue.clear()
+        for t in self.engine.pending():
+            n = len(t["jobs"])
+            what = os.path.basename(t["jobs"][0][0].rstrip("/")) if n == 1 else f"{n} Elemente"
+            self.queue.addItem(f"{'Verschieben' if t['move'] else 'Kopieren'}: {what} → {title_for(t['target'])}")
+        has = self.queue.count() > 0
+        self.queue.setVisible(has)
+        self.queue_label.setVisible(has)
+        self.btn_all.setVisible(has)
+        self.adjustSize()
+
+    def update_status(self, s):
+        verb = "Verschieben" if s["move"] else "Kopieren"
+        bt, bd = max(1, s["bytes_total"]), s["bytes_done"]
+        vt, vd = s["verify_total"], s["verify_done"]
+        frac = (bd + vd) / max(1, bt + vt) if s["bytes_total"] else (s["files_done"] / max(1, s["files_total"]))
+        pct = int(frac * 100)
+        self.setWindowTitle(f"{pct} % – {verb}" + (" (angehalten)" if s["paused"] else ""))
+        self.head.setText(f"{pct} % abgeschlossen" + (" – angehalten" if s["paused"] else ""))
+        self.route.setText(f"{verb} nach „{title_for(s['target'])}“")
+        self.total.setValue(int(frac * 1000))
+        speed = f"{human_size(int(s['speed']))}/s" if s["speed"] else "–"
+        self.info.setText(f"{speed}   ·   noch {fmt_eta(s['eta'])}   ·   {s['files_done']} von {s['files_total']} Dateien"
+                          f"   ·   {human_size(bd)} von {human_size(s['bytes_total'])}")
+        if s["name"]:
+            self.file.setText(("Wird geprüft: " if s["verifying"] else "") + s["name"])
+        ft = s["file_total"]
+        self.filebar.setValue(int(s["file_done"] / ft * 1000) if ft else 0)
+        self.btn_pause.setText("Fortsetzen" if s["paused"] else "Anhalten")
+
+    def closeEvent(self, e):
+        if self.engine.busy():
+            self.hide()            # weiterarbeiten – über die Statusleiste wieder öffnen
+            e.ignore()
+            return
+        super().closeEvent(e)
+
+
 class NetMount(QThread):
     """Netzwerkadresse (smb://, sftp:// …) über kio-fuse als lokalen Ordner einhängen."""
     done = Signal(str, str, str)  # url, lokaler Pfad, Fehler
@@ -2843,6 +3290,18 @@ class OptionsDialog(QDialog):
         f.addRow("Löschen:", check("confirmTrash", "Vor dem Verschieben in den Papierkorb nachfragen"))
         tabs.addTab(w, "Verhalten")
 
+        # Kopieren
+        w, f = page()
+        f.addRow("Fortschritt:", combo("copyDisplay", [("own", "Eigenes Fenster (Tempo, Restzeit, Warteschlange, Pause)"),
+                                                       ("system", "KDE-Systemanzeige (Benachrichtigung in der Taskleiste)")]))
+        f.addRow("", check("copyQueue", "Neue Aufträge in die Warteschlange stellen, statt sie abzulehnen"))
+        f.addRow("Prüfen:", check("copyVerify", "Nach dem Kopieren prüfen (Prüfsumme, frisch von der Platte gelesen)"))
+        note = QLabel("Die KDE-Systemanzeige nutzt kioclient. Prüfen, Pause und Warteschlange gibt es nur im eigenen Fenster.")
+        note.setWordWrap(True)
+        note.setObjectName("dim")
+        f.addRow("", note)
+        tabs.addTab(w, "Kopieren")
+
         bb = QDialogButtonBox()
         reset = bb.addButton("Standard wiederherstellen", QDialogButtonBox.ResetRole)
         close = bb.addButton("Schließen", QDialogButtonBox.AcceptRole)
@@ -2938,7 +3397,11 @@ class Explorer(QMainWindow):
         self.setWindowTitle(APP_NAME)
         self.setWindowIcon(theme_icon(APP_ID, "system-file-manager"))
         self.current = HOME
-        self.thread = None
+        self.engine = CopyEngine(self)
+        self.copy_window = CopyWindow(self, self.engine)
+        self.engine.task_done.connect(self._task_done)
+        self.engine.status.connect(self._copy_status)
+        self.engine.finished.connect(lambda: QTimer.singleShot(100, self._copy_idle))
         self.mounts = []
         self.tab_states, self.next_tab = {}, 1
         self._iconed = []
@@ -3629,6 +4092,13 @@ class Explorer(QMainWindow):
         self.status = QLabel()
         lay.addWidget(self.status)
         lay.addStretch(1)
+        self.copy_badge = QPushButton()
+        self.copy_badge.setObjectName("copybadge")
+        self.copy_badge.setFlat(True)
+        self.copy_badge.setToolTip("Fortschritt anzeigen")
+        self.copy_badge.clicked.connect(lambda: (self.copy_window.show(), self.copy_window.raise_(), self.copy_badge.hide()))
+        self.copy_badge.setVisible(False)
+        lay.addWidget(self.copy_badge)
         self.zoom = QSlider(Qt.Horizontal)
         self.zoom.setObjectName("zoom")
         self.zoom.setRange(32, 256)
@@ -4522,7 +4992,7 @@ class Explorer(QMainWindow):
         return True
 
     def transfer(self, sources, target, move):
-        if self.thread is not None:
+        if self.engine.busy() and not self.cfg["copyQueue"] and self.cfg["copyDisplay"] != "system":
             QMessageBox.information(self, APP_NAME, "Es läuft bereits ein Kopiervorgang.")
             return False
         jobs, decision = [], None
@@ -4572,37 +5042,62 @@ class Explorer(QMainWindow):
         return (choice,) if apply_all.isChecked() else choice
 
     def run_jobs(self, jobs, move):
-        self.progress = QProgressDialog("Wird vorbereitet …", "Abbrechen", 0, len(jobs), self)
-        self.progress.setWindowTitle("Verschieben" if move else "Kopieren")
-        self.progress.setMinimumDuration(400)
-        self.progress.setWindowModality(Qt.NonModal)
-        self.thread = QThread(self)
-        self.worker = FileWorker(jobs, move)
-        self.worker.moveToThread(self.thread)
-        self.thread.started.connect(self.worker.run)
-        self.worker.progress.connect(self._job_progress)
-        self.worker.finished.connect(self._job_finished)
-        self.progress.canceled.connect(lambda: setattr(self.worker, "cancel", True))
-        self.thread.start()
+        target = os.path.dirname(jobs[0][1])
+        if self.cfg["copyDisplay"] == "system" and KIOCLIENT:
+            self._run_kio(jobs, move)
+            return
+        self.engine.add(jobs, move, self.cfg["copyVerify"], target)
+        if self.engine.pending():
+            self.status.setText(f"In die Warteschlange gestellt ({len(self.engine.pending())} wartend)")
+        QTimer.singleShot(350, lambda: self.copy_window.show() if self.engine.busy() else None)
 
-    def _job_progress(self, done, total, name):
-        self.progress.setMaximum(total)
-        self.progress.setValue(done)
-        if name:
-            self.progress.setLabelText(f"{done + 1} von {total}: {name}")
+    def _run_kio(self, jobs, move):
+        """Über KIO kopieren – der Fortschritt erscheint in der Plasma-Benachrichtigung."""
+        verb = "move" if move else "copy"
+        groups = {}
+        single = []
+        for src, dst in jobs:
+            if os.path.basename(src.rstrip("/")) == os.path.basename(dst):
+                groups.setdefault(os.path.dirname(dst), []).append(src)
+            else:
+                single.append((src, dst))
+        for target, srcs in groups.items():
+            run_detached(kio("--noninteractive", verb, *[QUrl.fromLocalFile(p).toString() for p in srcs],
+                             QUrl.fromLocalFile(target + "/").toString()))
+        for src, dst in single:
+            run_detached(kio("--noninteractive", verb, QUrl.fromLocalFile(src).toString(),
+                             QUrl.fromLocalFile(dst).toString()))
+        self.push_undo(("move" if move else "copy", list(jobs)))
+        QTimer.singleShot(1500, self.refresh_tree)
 
-    def _job_finished(self, errors):
-        w = getattr(self, "worker", None)
-        if w is not None and w.done_jobs:
-            self.push_undo(("move" if w.move else "copy", list(w.done_jobs)))
+    def _copy_status(self, s):
+        if self.copy_window.isVisible():
+            return
+        bt = s["bytes_total"] + s["verify_total"]
+        pct = int((s["bytes_done"] + s["verify_done"]) / bt * 100) if bt else 0
+        self.copy_badge.setText(f"{'Verschieben' if s['move'] else 'Kopieren'} {pct} %")
+        self.copy_badge.setVisible(True)
+
+    def _task_done(self, r):
+        if r["done"]:
+            self.push_undo(("move" if r["move"] else "copy", list(r["done"])))
         QTimer.singleShot(200, self.refresh_tree)
-        self.thread.quit()
-        self.thread.wait()
-        self.thread = None
-        self.progress.close()
-        if errors:
-            QMessageBox.warning(self, APP_NAME, "Einige Elemente konnten nicht übertragen werden:\n\n" + "\n".join(errors[:15]))
+        msg = []
+        if r["verify_failed"]:
+            msg.append("Diese Dateien stimmen nach dem Kopieren NICHT mit dem Original überein:\n\n"
+                       + "\n".join(r["verify_failed"][:15]))
+        if r["errors"]:
+            msg.append("Einige Elemente konnten nicht übertragen werden:\n\n" + "\n".join(r["errors"][:15]))
+        if msg:
+            QMessageBox.warning(self, APP_NAME, "\n\n".join(msg))
         self.update_status()
+        if r["verified"] and not r["verify_failed"]:
+            self.status.setText(f"{r['verified']} Datei{'' if r['verified'] == 1 else 'en'} kopiert und geprüft – alles in Ordnung")
+
+    def _copy_idle(self):
+        if not self.engine.busy():
+            self.copy_window.hide()
+            self.copy_badge.setVisible(False)
 
     def reveal_file(self, path):
         """Datei im aktuellen Ordner markieren und hinscrollen (z. B. „In Ordner anzeigen“ aus dem Browser)."""
@@ -5283,6 +5778,13 @@ class Explorer(QMainWindow):
         return super().eventFilter(obj, ev)
 
     def closeEvent(self, e):
+        if self.engine.busy():
+            r = QMessageBox.question(self, APP_NAME, "Es werden noch Dateien übertragen.\n\nAbbrechen und schließen?")
+            if r != QMessageBox.Yes:
+                e.ignore()
+                return
+            self.engine.cancel(everything=True)
+            self.engine.wait(5000)
         self.results.shutdown()
         self.settings.setValue("geometry", self.saveGeometry())
         self.settings.setValue("headerState", self.details.header().saveState())
