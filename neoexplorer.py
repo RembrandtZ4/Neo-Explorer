@@ -26,7 +26,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComb
 
 APP_NAME = "Neo Explorer"
 APP_ID = "neoexplorer"
-VERSION = "1.2.11"
+VERSION = "1.2.12"
 
 LOCALE = QLocale(QLocale.German, QLocale.Germany)
 MIME_DB = QMimeDatabase()
@@ -128,7 +128,11 @@ DEFAULTS = {
     "ctxItems": "openwith,newtab,pin,terminal,copypath,properties",   # Einträge im Windows-11-Menü    # Navigation: persönliche Ordner direkt oben statt „Start“ und „Schnellzugriff“     # Navigation bis zum geöffneten Ordner aufklappen – wie Windows        # Ansicht (Details/Symbole/Größe) für jeden Ordner einzeln merken – wie Windows
     "iconSize": 112,
     "ctxCustom": "",            # eigene Kontextmenü-Einträge (JSON); leer = Vorgaben (MediaInfo, Kate)
-    "serviceMenus": True,       # Aktionen aus KDE-Dienstmenüs (kio/servicemenus) anzeigen – wie in Dolphin
+    "serviceMenus": True,
+    "ctxWidth": 260,            # Mindestbreite des Kontextmenüs in Pixel
+    "pcFolders": True,          # „Dieser PC“: persönliche Ordner über den Laufwerken
+    "infoTips": True,           # Infotip beim Drüberfahren (Typ, Größe, Datum)
+    "checkBoxes": False,        # Kontrollkästchen zum Markieren       # Aktionen aus KDE-Dienstmenüs (kio/servicemenus) anzeigen – wie in Dolphin
 }
 
 CTX_CUSTOM_DEFAULT = [
@@ -203,7 +207,10 @@ QHeaderView::section:hover { background: %(hover)s; }
 QSplitter::handle:horizontal { background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 transparent, stop:0.39 transparent,
     stop:0.4 %(border)s, stop:0.6 %(border)s, stop:0.61 transparent, stop:1 transparent); }
 QSplitter::handle:horizontal:hover { background: %(accent)s; }
-QListWidget#drives { background: %(base)s; border: none; outline: 0; }
+QListWidget#drives, QListWidget#pcfolders { background: %(base)s; border: none; outline: 0; }
+QListWidget#pcfolders::item { border-radius: 6px; padding: 4px; }
+QListWidget#pcfolders::item:hover { background: %(hover)s; }
+QListWidget#pcfolders::item:selected { background: %(sel)s; color: %(text)s; }
 QLabel#section { font-weight: bold; padding: 6px 2px 2px 2px; }
 QWidget#drivespage { background: %(base)s; }
 QSlider#zoom { min-width: 120px; max-width: 120px; }
@@ -219,6 +226,7 @@ QMenu QToolButton#ctxbtn:disabled { opacity: 0.4; }
 QMenu::item:selected { background: %(hover2)s; }
 QMenu::item:disabled { color: %(textOff)s; }
 QMenu::separator { height: 1px; background: %(menuBorder)s; margin: 4px 6px; }
+QMenu#ctx { min-width: %(ctxw)spx; }
 QToolTip { background: %(menu)s; color: %(text)s; border: 1px solid %(menuBorder)s; padding: 4px; }
 QScrollBar:vertical { background: transparent; width: 10px; margin: 2px; }
 QScrollBar::handle:vertical { background: %(scroll)s; border-radius: 4px; min-height: 30px; }
@@ -578,6 +586,63 @@ class _BandOverlay(QWidget):
         p.drawRect(self.rect().adjusted(0, 0, -1, -1))
 
 
+class CheckDelegate(QStyledItemDelegate):
+    """Kontrollkästchen zum Markieren (Option „checkBoxes“): Detailansicht links vor dem Symbol,
+    Symbolansicht oben links auf dem Symbol (beim Drüberfahren oder wenn markiert)."""
+
+    def __init__(self, win, view):
+        super().__init__(view)
+        self.win, self.view = win, view
+
+    def enabled(self):
+        return self.win.cfg["checkBoxes"]
+
+    def box_rect(self, rect):
+        if isinstance(self.view, QTreeView):
+            return QRect(rect.left() + 5, rect.center().y() - 7, 15, 15)
+        return QRect(rect.left() + 6, rect.top() + 6, 17, 17)
+
+    def paint(self, p, option, index):
+        if not self.enabled() or index.column() != COL_NAME:
+            return super().paint(p, option, index)
+        tree = isinstance(self.view, QTreeView)
+        if tree:
+            opt = QStyleOptionViewItem(option)
+            self.initStyleOption(opt, index)
+            st = self.view.style()
+            st.drawPrimitive(QStyle.PE_PanelItemViewItem, opt, p, self.view)
+            shifted = QStyleOptionViewItem(option)
+            shifted.rect = option.rect.adjusted(24, 0, 0, 0)
+            super().paint(p, shifted, index)
+        else:
+            super().paint(p, option, index)
+        selected = bool(option.state & QStyle.State_Selected)
+        if not (tree or selected or option.state & QStyle.State_MouseOver):
+            return
+        r = self.box_rect(option.rect)
+        c = getattr(self.win, "pane_colors", self.win.colors)
+        p.save()
+        p.setRenderHint(QPainter.Antialiasing)
+        if selected:
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(c["accent"]))
+            p.drawRoundedRect(QRectF(r), 3.5, 3.5)
+            pen = QPen(QColor("#1c1c1c" if QColor(c["accent"]).lightness() > 150 else "#ffffff"), 1.8)
+            pen.setCapStyle(Qt.RoundCap)
+            pen.setJoinStyle(Qt.RoundJoin)
+            p.setPen(pen)
+            x, y, w, h = r.x(), r.y(), r.width(), r.height()
+            p.drawPolyline([QPointF(x + w * 0.24, y + h * 0.52), QPointF(x + w * 0.43, y + h * 0.72),
+                            QPointF(x + w * 0.78, y + h * 0.3)])
+        else:
+            bg = QColor(c["window"]) if "window" in c else QColor("#202020")
+            bg.setAlphaF(0.85)
+            p.setBrush(bg)
+            p.setPen(QPen(QColor(c["textDim"]), 1.2))
+            p.drawRoundedRect(QRectF(r).adjusted(0.5, 0.5, -0.5, -0.5), 3.5, 3.5)
+        p.restore()
+
+
 class RubberBand(QObject):
     """Rahmen aufziehen zum Markieren – in der Symbol- und in der Detailansicht (dort ab den Spalten
     neben dem Namen oder dem freien Bereich, wie im Windows-Explorer)."""
@@ -605,6 +670,21 @@ class RubberBand(QObject):
         if t == QEvent.MouseButtonPress and ev.button() == Qt.LeftButton:
             pos = ev.position().toPoint()
             self.active = False
+            dlg = self.v.itemDelegate()
+            if isinstance(dlg, CheckDelegate) and dlg.enabled():
+                idx = self.v.indexAt(pos)
+                if idx.isValid():
+                    idx0 = idx.siblingAtColumn(COL_NAME)
+                    if dlg.box_rect(self.v.visualRect(idx0)).adjusted(-3, -3, 3, 3).contains(pos):
+                        sm = self.v.selectionModel()
+                        flags = QItemSelectionModel.SelectionFlag.Toggle
+                        if isinstance(self.v, QTreeView):
+                            flags |= QItemSelectionModel.SelectionFlag.Rows
+                        sm.select(idx0, flags)
+                        sm.setCurrentIndex(idx0, QItemSelectionModel.SelectionFlag.NoUpdate)
+                        self.start = None
+                        self._swallow = True
+                        return True
             self.start = (pos + self._offset()) if self._can_start(pos) and not ev.modifiers() & Qt.ShiftModifier else None
             return False
         if t == QEvent.MouseMove and self.start is not None and ev.buttons() & Qt.LeftButton:
@@ -619,6 +699,10 @@ class RubberBand(QObject):
                 self.overlay.raise_()
             self._autoscroll(pos)
             self._update(pos)
+            return True
+        if getattr(self, "_swallow", False) and t in (QEvent.MouseButtonRelease, QEvent.MouseButtonDblClick):
+            if t == QEvent.MouseButtonRelease:
+                self._swallow = False
             return True
         if t == QEvent.MouseButtonRelease and ev.button() == Qt.LeftButton:
             was = self.active
@@ -925,6 +1009,7 @@ class ThumbCache(QObject):
 # ── Datenmodell ───────────────────────────────────────────────────────────────
 
 COL_NAME, COL_SIZE, COL_TYPE, COL_DATE = 0, 1, 2, 3
+VIEW_SHORTCUT_MODES = ["xl", "large", "medium", "small", "details"]   # Strg+Umschalt+1 …
 COL_LABELS = {COL_NAME: "Name", COL_SIZE: "Größe", COL_TYPE: "Typ", COL_DATE: "Änderungsdatum"}
 
 
@@ -1001,6 +1086,12 @@ class FileProxy(QSortFilterProxyModel):
                 return self._type(src)
             if col == COL_DATE:
                 return LOCALE.toString(self.fs.lastModified(src), "dd.MM.yyyy HH:mm")
+        elif role == Qt.ToolTipRole and getattr(self, "infotips", True):
+            name = self.fs.fileName(src)
+            date = LOCALE.toString(self.fs.lastModified(src), "dd.MM.yyyy HH:mm")
+            if self.fs.isDir(src):
+                return f"{name}\nOrdner\nGeändert: {date}"
+            return f"{name}\nTyp: {self._type(src)}\nGröße: {human_size(self.fs.size(src))}\nGeändert: {date}"
         elif role == Qt.TextAlignmentRole and col == COL_SIZE:
             return int(Qt.AlignRight | Qt.AlignVCenter)
         elif role == Qt.DecorationRole and col == COL_NAME and self.thumbnails:
@@ -1498,7 +1589,8 @@ class DriveDelegate(QStyledItemDelegate):
         p.setBrush(QColor(c["fieldBorder"]))
         p.drawRoundedRect(bar, 3, 3)
         if frac > 0:
-            full = QColor("#c42b1c" if frac >= 0.9 else c["accent"])
+            dark_bg = QColor(c["text"]).lightness() > 128
+            full = QColor("#e5383b" if frac >= 0.9 else (ACCENTS["silver"][1] if dark_bg else ACCENTS["silver"][2]))
             p.setBrush(full)
             p.drawRoundedRect(QRectF(bar.left(), bar.top(), max(7, bar.width() * frac), bar.height()), 3, 3)
         p.setPen(QColor(c["textDim"]))
@@ -1522,6 +1614,28 @@ class DrivesPage(QWidget):
         lay.setContentsMargins(14, 10, 14, 10)
         lay.setSpacing(2)
         self.lists = {}
+        # Persönliche Ordner (wie „Ordner“ bei Windows 11) – abschaltbar
+        self.folder_head = QLabel("Ordner")
+        self.folder_head.setObjectName("section")
+        fl = self.folder_list = QListWidget()
+        fl.setObjectName("pcfolders")
+        fl.setViewMode(QListView.IconMode)
+        fl.setResizeMode(QListView.Adjust)
+        fl.setMovement(QListView.Static)
+        fl.setWrapping(True)
+        fl.setIconSize(QSize(56, 56))
+        fl.setGridSize(QSize(120, 100))
+        fl.setUniformItemSizes(True)
+        fl.setWordWrap(True)
+        fl.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        fl.setContextMenuPolicy(Qt.CustomContextMenu)
+        fl.customContextMenuRequested.connect(self._folder_menu)
+        fl.itemDoubleClicked.connect(lambda it: None if win.cfg["singleClick"] else self._open_folder(it))
+        fl.itemClicked.connect(lambda it: self._open_folder(it) if win.cfg["singleClick"] else None)
+        fl.installEventFilter(self)
+        fl.viewport().installEventFilter(self)
+        lay.addWidget(self.folder_head)
+        lay.addWidget(fl)
         for key, label in (("local", "Geräte und Laufwerke"), ("net", "Netzlaufwerke")):
             head = QLabel(label)
             head.setObjectName("section")
@@ -1547,9 +1661,54 @@ class DrivesPage(QWidget):
             self.lists[key] = (head, lst)
         lay.addStretch(1)
 
+    def _fill_folders(self, pattern):
+        fl = self.folder_list
+        fl.clear()
+        show = self.win.cfg["pcFolders"]
+        if show:
+            loc = lambda k: QStandardPaths.writableLocation(k)
+            for name, key, icon in (("Desktop", QStandardPaths.DesktopLocation, "user-desktop"),
+                                    ("Dokumente", QStandardPaths.DocumentsLocation, "folder-documents"),
+                                    ("Downloads", QStandardPaths.DownloadLocation, "folder-download"),
+                                    ("Bilder", QStandardPaths.PicturesLocation, "folder-pictures"),
+                                    ("Musik", QStandardPaths.MusicLocation, "folder-music"),
+                                    ("Videos", QStandardPaths.MoviesLocation, "folder-videos")):
+                path = loc(key)
+                if not path or not os.path.isdir(path) or os.path.abspath(path) == HOME or pattern not in name.casefold():
+                    continue
+                it = QListWidgetItem(theme_icon(icon, "folder"), name)
+                it.setData(Qt.UserRole, path)
+                it.setToolTip(path)
+                fl.addItem(it)
+        visible = show and fl.count() > 0
+        self.folder_head.setVisible(visible)
+        fl.setVisible(visible)
+        self._fit(fl)
+
+    def _open_folder(self, it, new_tab=False):
+        path = it.data(Qt.UserRole)
+        if path:
+            self.open_drive.emit(path, new_tab)
+
+    def _folder_menu(self, pos):
+        it = self.folder_list.itemAt(pos)
+        if not it:
+            return
+        path = it.data(Qt.UserRole)
+        m = round_menu(QMenu(self))
+        m.setObjectName("ctx")
+        m.addAction(theme_icon("document-open"), "Öffnen", lambda: self._open_folder(it))
+        m.addAction(theme_icon("tab-new"), "In neuem Tab öffnen", lambda: self._open_folder(it, True))
+        m.addAction(theme_icon("window-new"), "In neuem Fenster öffnen", lambda: self.win.new_window(path))
+        m.addAction(theme_icon("utilities-terminal"), "Im Terminal öffnen", lambda: self.win.open_terminal(path))
+        m.addSeparator()
+        m.addAction(theme_icon("document-properties"), "Eigenschaften", lambda: self.win.properties([path]))
+        m.exec(self.folder_list.viewport().mapToGlobal(pos))
+
     def fill(self, pattern=""):
         drives = drive_list()
         pattern = pattern.casefold()
+        self._fill_folders(pattern)
         for key, (head, lst) in self.lists.items():
             lst.clear()
             items = [d for d in drives if d["net"] == (key == "net") and pattern in d["name"].casefold()]
@@ -1575,6 +1734,7 @@ class DrivesPage(QWidget):
 
     def resizeEvent(self, e):
         super().resizeEvent(e)
+        self._fit(self.folder_list)
         for _head, lst in self.lists.values():
             self._fit(lst)
 
@@ -1597,6 +1757,16 @@ class DrivesPage(QWidget):
         m.exec(lst.viewport().mapToGlobal(pos))
 
     def eventFilter(self, obj, ev):
+        fl = self.folder_list
+        if obj is fl and ev.type() == QEvent.KeyPress and ev.key() in (Qt.Key_Return, Qt.Key_Enter):
+            if fl.currentItem():
+                self._open_folder(fl.currentItem())
+            return True
+        if obj is fl.viewport() and ev.type() == QEvent.MouseButtonRelease and ev.button() == Qt.MiddleButton:
+            it = fl.itemAt(ev.position().toPoint())
+            if it:
+                self._open_folder(it, True)
+            return True
         for _head, lst in self.lists.values():
             if obj is lst and ev.type() == QEvent.KeyPress and ev.key() in (Qt.Key_Return, Qt.Key_Enter):
                 if lst.currentItem():
@@ -1680,6 +1850,13 @@ class OptionsDialog(QDialog):
 
         # Kontextmenü (Rechtsklick)
         w, f = page()
+        cw = QSpinBox()
+        cw.setRange(180, 520)
+        cw.setSingleStep(20)
+        cw.setSuffix(" px")
+        cw.setValue(cfg["ctxWidth"])
+        cw.valueChanged.connect(lambda v: self.set("ctxWidth", v))
+        f.addRow("Breite:", cw)
         f.addRow("Stil:", combo("ctxStyle", [("win11", "Windows 11 – kompakt, Symbolleiste oben, „Weitere Optionen“"),
                                              ("classic", "Klassisch – alle Einträge in einer Liste")]))
         chosen = set(cfg["ctxItems"].split(","))
@@ -1795,6 +1972,9 @@ class OptionsDialog(QDialog):
         f.addRow("", check("thumbnails", "Vorschaubilder statt Symbolen anzeigen"))
         f.addRow("", check("netThumbnails", "Vorschaubilder auch auf Netzlaufwerken"))
         f.addRow("", check("statusBar", "Statusleiste anzeigen"))
+        f.addRow("", check("pcFolders", "„Dieser PC“: persönliche Ordner über den Laufwerken anzeigen"))
+        f.addRow("", check("infoTips", "Infotip beim Drüberfahren (Typ, Größe, Datum)"))
+        f.addRow("Markieren:", check("checkBoxes", "Kontrollkästchen zum Markieren anzeigen"))
         f.addRow("Löschen:", check("confirmTrash", "Vor dem Verschieben in den Papierkorb nachfragen"))
         tabs.addTab(w, "Verhalten")
 
@@ -2471,6 +2651,8 @@ class Explorer(QMainWindow):
         v.installEventFilter(self)
         v.viewport().installEventFilter(self)
         v._band = RubberBand(v)                   # sichtbarer Auswahlrahmen
+        v.setItemDelegate(CheckDelegate(self, v))  # Kontrollkästchen (Option)
+        v.setMouseTracking(True)
 
     def _clicked(self, idx):
         if self.cfg["singleClick"] and QApplication.keyboardModifiers() == Qt.NoModifier:
@@ -2586,6 +2768,10 @@ class Explorer(QMainWindow):
         sc("Ctrl+Tab", lambda: self.tabbar.setCurrentIndex((self.tabbar.currentIndex() + 1) % self.tabbar.count()))
         sc("Ctrl+Shift+Tab", lambda: self.tabbar.setCurrentIndex((self.tabbar.currentIndex() - 1) % self.tabbar.count()))
         sc("Ctrl+,", self.show_options)
+        sc("F11", lambda: self.showNormal() if self.isFullScreen() else self.showFullScreen())
+        sc("F4", self.crumb.start_edit)
+        for n, mode in enumerate(VIEW_SHORTCUT_MODES, 1):
+            sc(f"Ctrl+Shift+{n}", lambda m=mode: self.set_view_mode(m))
         for n in range(1, 10):
             sc(f"Ctrl+{n}", lambda n=n: self.tabbar.setCurrentIndex(
                 self.tabbar.count() - 1 if n == 9 else min(n, self.tabbar.count()) - 1))
@@ -2606,7 +2792,7 @@ class Explorer(QMainWindow):
         else:
             c.update(accent=accent, accentStrong=on_light, sel=hex_rgba(accent, 0.15 if light else 0.24))
         row, self.side_row = ROW_HEIGHTS.get(cfg["density"], ROW_HEIGHTS["normal"])
-        c.update(row=row, font=cfg["fontSize"])
+        c.update(row=row, font=cfg["fontSize"], ctxw=cfg["ctxWidth"])
         app = QApplication.instance()
         app.setPalette(make_palette(c, light))
         app.setStyleSheet(STYLE % c)
@@ -2619,7 +2805,7 @@ class Explorer(QMainWindow):
                 lc.update(accent=on_light, accentStrong="#8a8a8a", sel="rgba(0,0,0,0.09)")
             else:
                 lc.update(accent=on_light, accentStrong=on_light, sel=hex_rgba(on_light, 0.15))
-            lc.update(row=row, font=cfg["fontSize"])
+            lc.update(row=row, font=cfg["fontSize"], ctxw=cfg["ctxWidth"])
         else:
             lc = c
         self.pane_colors = lc
@@ -2649,6 +2835,7 @@ class Explorer(QMainWindow):
             self.crumb.set_path(self.current)
 
         self.proxy.show_ext = cfg["showExtensions"]
+        self.proxy.infotips = cfg["infoTips"]
         self.proxy.folders_first = cfg["foldersFirst"]
         filt = QDir.AllEntries | QDir.NoDotAndDotDot | QDir.AllDirs | QDir.System
         if cfg["showHidden"]:
@@ -2670,6 +2857,8 @@ class Explorer(QMainWindow):
             self.set_view_mode(cfg["viewMode"], save=False)
         self.fill_sidebar()
         self.sidebar.doItemsLayout()
+        if not initial and getattr(self, "current", None) == THIS_PC:
+            self.drives.fill()
         if not initial:
             self.proxy.invalidate()
             self.update_preview()
@@ -3492,6 +3681,7 @@ class Explorer(QMainWindow):
         if self.cfg["ctxStyle"] == "win11" and not classic:
             return self.context_menu_win11(view, pos, idx.isValid())
         m = round_menu(QMenu(self))
+        m.setObjectName("ctx")
         if idx.isValid():
             sm = view.selectionModel()
             if not sm.isSelected(idx):
@@ -3584,6 +3774,7 @@ class Explorer(QMainWindow):
     def context_menu_win11(self, view, pos, on_item):
         """Kompaktes Kontextmenü wie im Windows-11-Explorer – „Weitere Optionen anzeigen“ öffnet das volle Menü."""
         m = round_menu(QMenu(self))
+        m.setObjectName("ctx")
         items = set(self.cfg["ctxItems"].split(","))
         md = QGuiApplication.clipboard().mimeData()
         can_paste = bool(md and md.hasUrls())
