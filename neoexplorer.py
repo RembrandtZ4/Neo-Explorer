@@ -32,7 +32,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComb
 
 APP_NAME = "Neo Explorer"
 APP_ID = "neoexplorer"
-VERSION = "1.2.17"
+VERSION = "1.2.18"
 
 LOCALE = QLocale(QLocale.German, QLocale.Germany)
 MIME_DB = QMimeDatabase()
@@ -115,7 +115,7 @@ DEFAULTS = {
     "glassMenus": True,         # Kontextmenüs ebenfalls durchscheinend
     "neoNavIcons": False,       # eigene Neo11-Navigationssymbole statt der aus dem Symbolpaket
     "accent": "silver",
-    "iconTheme": "auto",        # auto | system | breeze | breeze-dark
+    "iconTheme": "auto",        # auto | system | win11 | breeze | breeze-dark
     "fontSize": 10,
     "density": "normal",        # compact | normal | spacious
     "sidebarGap": 16,
@@ -200,7 +200,7 @@ QTabBar#tabs { background: transparent; }
 QTabBar#tabs::tab { background: transparent; color: %(textDim)s; padding: 7px 6px 7px 12px; margin: 6px 1px 0 1px;
     min-width: 130px; max-width: 230px; border-top-left-radius: 8px; border-top-right-radius: 8px; }
 QTabBar#tabs::tab:hover { background: %(hover)s; color: %(text)s; }
-QTabBar#tabs::tab:selected { background: %(bar)s; color: %(text)s; }
+QTabBar#tabs::tab:selected { background: %(tabsel)s; color: %(text)s; }
 QTabBar#tabs QToolButton { background: %(strip)s; border-radius: 4px; }
 QTabBar#tabs QToolButton#tabclose { padding: 0; border-radius: 4px; font-size: 8pt; min-width: 18px; max-width: 18px;
     min-height: 18px; max-height: 18px; color: %(textDim)s; background: transparent; }
@@ -329,6 +329,12 @@ def unique_path(folder, name):
 
 
 ICON_PREFS = {"neoNav": False}
+
+
+def icon_theme_installed(name):
+    paths = QIcon.themeSearchPaths() + [str(Path.home() / ".local/share/icons"), str(Path.home() / ".icons"),
+                                         "/usr/share/icons"]
+    return any(os.path.isfile(os.path.join(p, name, "index.theme")) for p in paths)
 
 
 def neo_nav_default():
@@ -3208,8 +3214,8 @@ class OptionsDialog(QDialog):
         f.addRow("Design:", combo("theme", [("dark", "Dunkel"), ("light", "Hell"), ("system", "Wie das System")]))
         f.addRow("", check("listsLight", "Helle Listen bei dunklem Design (Seitenleiste, Dateiliste, Vorschau)"))
         f.addRow("Akzentfarbe:", combo("accent", [(k, v[0]) for k, v in ACCENTS.items()]))
-        f.addRow("Symbole:", combo("iconTheme", [("auto", "Automatisch (hell → Breeze)"), ("system", "Wie das System"),
-                                                ("breeze", "Breeze"), ("breeze-dark", "Breeze Dark")]))
+        f.addRow("Symbole:", combo("iconTheme", [("auto", "Automatisch (Win11, wenn installiert)"), ("system", "Wie das System"),
+                                                ("win11", "Win11"), ("breeze", "Breeze"), ("breeze-dark", "Breeze Dark")]))
         f.addRow("", check("neoNavIcons", "Eigene Neo11-Navigationssymbole statt Symbolpaket"))
         f.addRow("Transparenz:", check("glass", "Durchscheinende Fläche wie NeoNote (nach Neustart)"))
         op_row = QHBoxLayout()
@@ -4269,14 +4275,14 @@ class Explorer(QMainWindow):
             c.update(accent=accent, accentStrong=on_light, sel=hex_rgba(accent, 0.15 if light else 0.24))
         row, self.side_row = ROW_HEIGHTS.get(cfg["density"], ROW_HEIGHTS["normal"])
         c.update(row=row, font=cfg["fontSize"], ctxw=cfg["ctxWidth"])
-        c.update(mainwin=c["window"], central=c["window"], statusbg=c["window"])
+        c.update(mainwin=c["window"], central=c["window"], statusbg=c["window"], tabsel=c["bar"])
         ICON_PREFS["neoNav"] = cfg["neoNavIcons"]
         if self.glass:
             # Eine durchgehende, durchscheinende Fläche: nur das Fenster malt, alles andere ist durchsichtig
             a = max(0.3, min(1.0, cfg["glassOpacity"] / 100))
             c.update(mainwin="transparent", central=hex_rgba(c["window"], a), statusbg="transparent",
-                     strip="transparent", side="transparent", base="transparent",
-                     bar="rgba(255,255,255,0.35)" if light else "rgba(255,255,255,0.045)")
+                     strip="transparent", side="transparent", base="transparent", bar="transparent",
+                     tabsel="rgba(0,0,0,0.06)" if light else "rgba(255,255,255,0.07)")
             if cfg["glassMenus"]:
                 c.update(menu=hex_rgba(c["menu"], min(1.0, a + 0.08)))
         app = QApplication.instance()
@@ -4306,8 +4312,10 @@ class Explorer(QMainWindow):
         f.setPointSize(cfg["fontSize"])
         app.setFont(f)
 
+        win11 = icon_theme_installed("Win11" if light else "Win11-dark") and ("Win11" if light else "Win11-dark")
         wanted = {"system": self.base_icon_theme, "breeze": "breeze", "breeze-dark": "breeze-dark",
-                  "auto": "breeze" if light else self.base_icon_theme}.get(cfg["iconTheme"], self.base_icon_theme)
+                  "win11": win11 or self.base_icon_theme,
+                  "auto": win11 or ("breeze" if light else self.base_icon_theme)}.get(cfg["iconTheme"], self.base_icon_theme)
         if wanted and wanted != QIcon.themeName():
             QIcon.setThemeName(wanted)
             self.icon_provider.cache.clear()
