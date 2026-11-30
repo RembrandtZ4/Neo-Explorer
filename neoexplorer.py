@@ -26,7 +26,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComb
 
 APP_NAME = "Neo Explorer"
 APP_ID = "neoexplorer"
-VERSION = "1.2.13"
+VERSION = "1.2.14"
 
 LOCALE = QLocale(QLocale.German, QLocale.Germany)
 MIME_DB = QMimeDatabase()
@@ -132,7 +132,10 @@ DEFAULTS = {
     "ctxWidth": 260,            # Mindestbreite des Kontextmenüs in Pixel
     "pcFolders": True,          # „Dieser PC“: persönliche Ordner über den Laufwerken
     "infoTips": True,           # Infotip beim Drüberfahren (Typ, Größe, Datum)
-    "checkBoxes": False,        # Kontrollkästchen zum Markieren       # Aktionen aus KDE-Dienstmenüs (kio/servicemenus) anzeigen – wie in Dolphin
+    "checkBoxes": False,        # Kontrollkästchen zum Markieren
+    "folderSizes": True,        # Ordnergröße in der Spalte „Größe“ (im Hintergrund, nicht auf Netzlaufwerken)
+    "groupBy": "none",          # Gruppieren nach: none | name | type | date | size
+    "extraCols": "",            # sichtbare Zusatzspalten (Nummern, kommagetrennt)       # Aktionen aus KDE-Dienstmenüs (kio/servicemenus) anzeigen – wie in Dolphin
 }
 
 CTX_CUSTOM_DEFAULT = [
@@ -597,16 +600,126 @@ class CheckDelegate(QStyledItemDelegate):
     def enabled(self):
         return self.win.cfg["checkBoxes"]
 
-    def box_rect(self, rect):
+    def box_rect(self, rect, index=None):
+        if index is not None and self._first_of_group(index) is not None:
+            rect = rect.adjusted(0, self.GROUP_H, 0, 0)
         if isinstance(self.view, QTreeView):
             return QRect(rect.left() + 5, rect.center().y() - 7, 15, 15)
         return QRect(rect.left() + 6, rect.top() + 6, 17, 17)
 
+    GROUP_H = 34
+
+    def _first_of_group(self, index):
+        proxy = self.win.proxy
+        if proxy.group == "none" or not isinstance(self.view, QTreeView):
+            return None
+        src = proxy.mapToSource(index.siblingAtColumn(0))
+        key, label = proxy.group_of(src)
+        if index.row() == 0:
+            return label
+        prev = proxy.mapToSource(index.sibling(index.row() - 1, 0))
+        return label if proxy.group_of(prev)[0] != key else None
+
+    def sizeHint(self, option, index):
+        sz = super().sizeHint(option, index)
+        mode = getattr(self.win, "view_mode", "")
+        if isinstance(self.view, QListView) and mode in ("tiles", "content"):
+            return self.view.gridSize()
+        if self._first_of_group(index) is not None:
+            sz.setHeight(sz.height() + self.GROUP_H)
+        return sz
+
+    def _paint_group(self, p, option, index, label):
+        c = getattr(self.win, "pane_colors", self.win.colors)
+        r = QRect(option.rect.left(), option.rect.top(), option.rect.width(), self.GROUP_H)
+        p.save()
+        line_y = r.top() + r.height() // 2 + 2
+        if index.column() == COL_NAME or self.view.header().visualIndex(index.column()) == 0:
+            f = QFont(option.font)
+            f.setBold(True)
+            p.setFont(f)
+            p.setPen(QColor(c["text"]))
+            fm = p.fontMetrics()
+            tx = r.left() + 8
+            p.drawText(tx, r.top() + 4, r.width() - 10, r.height() - 4, Qt.AlignLeft | Qt.AlignVCenter, label)
+            x0 = tx + fm.horizontalAdvance(label) + 10
+        else:
+            x0 = r.left()
+        col = QColor(c["textDim"])
+        col.setAlphaF(0.35)
+        p.setPen(QPen(col, 1))
+        if x0 < r.right():
+            p.drawLine(x0, line_y, r.right(), line_y)
+        p.restore()
+
+    def _paint_tile(self, p, option, index, mode):
+        c = getattr(self.win, "pane_colors", self.win.colors)
+        opt = QStyleOptionViewItem(option)
+        self.initStyleOption(opt, index)
+        opt.text = ""
+        opt.icon = QIcon()
+        self.view.style().drawPrimitive(QStyle.PE_PanelItemViewItem, opt, p, self.view)
+        r = option.rect.adjusted(6, 4, -6, -4)
+        ic = index.data(Qt.DecorationRole)
+        isz = 48
+        if isinstance(ic, QIcon):
+            ic.paint(p, QRect(r.left(), r.center().y() - isz // 2, isz, isz))
+        proxy = self.win.proxy
+        src = proxy.mapToSource(index)
+        fs = proxy.fs
+        name = index.data(Qt.DisplayRole) or ""
+        typ = proxy._type(src)
+        is_dir = fs.isDir(src)
+        size = proxy.data(index.siblingAtColumn(COL_SIZE)) if not is_dir or proxy.folder_sizes else ""
+        date = LOCALE.toString(fs.lastModified(src), "dd.MM.yyyy HH:mm")
+        x = r.left() + isz + 12
+        p.save()
+        fm = p.fontMetrics()
+        lh = fm.height()
+        dim = QColor(c["textDim"])
+        if mode == "tiles":
+            w = r.right() - x
+            lines = [(name, QColor(c["text"])), (typ, dim), (size, dim)]
+            lines = [l for l in lines if l[0]]
+            y = r.center().y() - len(lines) * lh // 2
+            for txt, colr in lines:
+                p.setPen(colr)
+                p.drawText(x, y, w, lh, Qt.AlignLeft | Qt.AlignVCenter, fm.elidedText(txt, Qt.ElideRight, w))
+                y += lh
+        else:
+            split = x + int((r.right() - x) * 0.6)
+            w1, w2 = split - x - 10, r.right() - split
+            y = r.center().y() - lh
+            p.setPen(QColor(c["text"]))
+            p.drawText(x, y, w1, lh, Qt.AlignLeft | Qt.AlignVCenter, fm.elidedText(name, Qt.ElideRight, w1))
+            p.setPen(dim)
+            p.drawText(x, y + lh, w1, lh, Qt.AlignLeft | Qt.AlignVCenter, fm.elidedText(typ, Qt.ElideRight, w1))
+            p.drawText(split, y, w2, lh, Qt.AlignLeft | Qt.AlignVCenter, fm.elidedText(f"Geändert: {date}", Qt.ElideRight, w2))
+            if size:
+                p.drawText(split, y + lh, w2, lh, Qt.AlignLeft | Qt.AlignVCenter, fm.elidedText(f"Größe: {size}", Qt.ElideRight, w2))
+            line = QColor(c["textDim"])
+            line.setAlphaF(0.18)
+            p.setPen(line)
+            p.drawLine(option.rect.left() + 4, option.rect.bottom(), option.rect.right() - 4, option.rect.bottom())
+        p.restore()
+
     def paint(self, p, option, index):
-        if not self.enabled() or index.column() != COL_NAME:
+        label = self._first_of_group(index)
+        if label is not None:
+            self._paint_group(p, option, index, label)
+            option = QStyleOptionViewItem(option)
+            option.rect = option.rect.adjusted(0, self.GROUP_H, 0, 0)
+        mode = getattr(self.win, "view_mode", "")
+        if isinstance(self.view, QListView) and mode in ("tiles", "content"):
+            self._paint_tile(p, option, index, mode)
+            if not self.enabled():
+                return
+        elif not self.enabled() or index.column() != COL_NAME:
             return super().paint(p, option, index)
         tree = isinstance(self.view, QTreeView)
-        if tree:
+        if mode in ("tiles", "content") and not tree:
+            pass
+        elif tree:
             opt = QStyleOptionViewItem(option)
             self.initStyleOption(opt, index)
             st = self.view.style()
@@ -675,7 +788,7 @@ class RubberBand(QObject):
                 idx = self.v.indexAt(pos)
                 if idx.isValid():
                     idx0 = idx.siblingAtColumn(COL_NAME)
-                    if dlg.box_rect(self.v.visualRect(idx0)).adjusted(-3, -3, 3, 3).contains(pos):
+                    if dlg.box_rect(self.v.visualRect(idx0), idx0).adjusted(-3, -3, 3, 3).contains(pos):
                         sm = self.v.selectionModel()
                         flags = QItemSelectionModel.SelectionFlag.Toggle
                         if isinstance(self.v, QTreeView):
@@ -1175,8 +1288,178 @@ class ThumbCache(QObject):
 # ── Datenmodell ───────────────────────────────────────────────────────────────
 
 COL_NAME, COL_SIZE, COL_TYPE, COL_DATE = 0, 1, 2, 3
-VIEW_SHORTCUT_MODES = ["xl", "large", "medium", "small", "details"]   # Strg+Umschalt+1 …
-COL_LABELS = {COL_NAME: "Name", COL_SIZE: "Größe", COL_TYPE: "Typ", COL_DATE: "Änderungsdatum"}
+COL_CREATED, COL_DIMS, COL_LENGTH, COL_ARTIST = 4, 5, 6, 7          # zusätzliche Spalten (standardmäßig aus)
+EXTRA_COLS = (COL_CREATED, COL_DIMS, COL_LENGTH, COL_ARTIST)
+N_COLS = 8
+# Strg+Umschalt+1 … 8 wie im Windows-Explorer
+VIEW_SHORTCUT_MODES = ["xl", "large", "medium", "small", "list", "details", "tiles", "content"]
+COL_LABELS = {COL_NAME: "Name", COL_SIZE: "Größe", COL_TYPE: "Typ", COL_DATE: "Änderungsdatum",
+              COL_CREATED: "Erstelldatum", COL_DIMS: "Abmessungen", COL_LENGTH: "Länge", COL_ARTIST: "Interpret"}
+GROUPS = [("none", "(Keine)"), ("name", "Name"), ("type", "Typ"), ("date", "Änderungsdatum"), ("size", "Größe")]
+HAS_FFPROBE = shutil.which("ffprobe")
+MEDIA_SUFFIXES = VIDEO_SUFFIXES | {"mp3", "flac", "ogg", "oga", "opus", "m4a", "aac", "wav", "wma", "ape", "wv", "mka", "aiff", "alac"}
+
+
+def fmt_duration(sec):
+    sec = int(round(sec or 0))
+    h, rest = divmod(sec, 3600)
+    m, s_ = divmod(rest, 60)
+    return f"{h}:{m:02d}:{s_:02d}" if h else f"{m}:{s_:02d}"
+
+
+def probe_media(path):
+    """Länge, Interpret, Album, Titel und Bildgröße per ffprobe."""
+    if not HAS_FFPROBE:
+        return {}
+    try:
+        r = subprocess.run([HAS_FFPROBE, "-v", "quiet", "-print_format", "json", "-show_format", "-show_streams", path],
+                           capture_output=True, text=True, timeout=8)
+        data = json.loads(r.stdout or "{}")
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return {}
+    fmt = data.get("format", {})
+    tags = {k.lower(): v for k, v in (fmt.get("tags") or {}).items()}
+    out = {}
+    try:
+        out["duration"] = float(fmt.get("duration") or 0)
+    except ValueError:
+        pass
+    for key in ("artist", "album_artist", "album", "title"):
+        if tags.get(key):
+            out[key] = tags[key]
+    for st in data.get("streams", []):
+        if st.get("codec_type") == "video" and st.get("width") and (st.get("disposition") or {}).get("attached_pic") != 1:
+            out["dims"] = (int(st["width"]), int(st["height"]))
+            break
+    return out
+
+
+def dir_size(path, limit=200000):
+    """Größe eines Ordners (rekursiv, ohne Verknüpfungen zu folgen). Bricht nach limit Einträgen ab."""
+    total, n, stack = 0, 0, [path]
+    while stack:
+        d = stack.pop()
+        try:
+            with os.scandir(d) as it:
+                for e in it:
+                    n += 1
+                    if n > limit:
+                        return total
+                    try:
+                        if e.is_dir(follow_symlinks=False):
+                            stack.append(e.path)
+                        elif e.is_file(follow_symlinks=False):
+                            total += e.stat(follow_symlinks=False).st_size
+                    except OSError:
+                        pass
+        except OSError:
+            pass
+    return total
+
+
+class MetaSignals(QObject):
+    ready = Signal(str, str, object)
+
+
+class MetaJob(QRunnable):
+    def __init__(self, path, kind, signals):
+        super().__init__()
+        self.path, self.kind, self.signals = path, kind, signals
+
+    def run(self):
+        val = None
+        try:
+            if self.kind == "dirsize":
+                val = dir_size(self.path)
+            elif self.kind == "media":
+                val = probe_media(self.path)
+            elif self.kind == "dims":
+                sz = QImageReader(self.path).size()
+                val = (sz.width(), sz.height()) if sz.isValid() else ()
+        except Exception:  # noqa: BLE001
+            val = None
+        self.signals.ready.emit(self.path, self.kind, val if val is not None else {})
+
+
+class MetaCache(QObject):
+    """Ordnergrößen und Medien-Infos im Hintergrund ermitteln und merken."""
+    updated = Signal(str)
+
+    def __init__(self):
+        super().__init__()
+        self.data, self.pending = {}, set()
+        self.pool = QThreadPool()
+        self.pool.setMaxThreadCount(2)
+        self.signals = MetaSignals()
+        self.signals.ready.connect(self._ready)
+
+    def get(self, path, kind):
+        key = (path, kind)
+        if key in self.data:
+            return self.data[key]
+        if key not in self.pending:
+            self.pending.add(key)
+            self.pool.start(MetaJob(path, kind, self.signals))
+        return None
+
+    def _ready(self, path, kind, val):
+        self.pending.discard((path, kind))
+        self.data[(path, kind)] = val
+        self.updated.emit(path)
+
+    def clear(self):
+        self.pool.clear()
+        self.data.clear()
+        self.pending.clear()
+
+
+class NeoFS(QFileSystemModel):
+    """Dateisystem-Modell mit zusätzlichen Spalten (Werte liefert der FileProxy)."""
+
+    def columnCount(self, parent=QModelIndex()):
+        return N_COLS
+
+    def headerData(self, section, orientation, role=Qt.DisplayRole):
+        if orientation == Qt.Horizontal and role == Qt.DisplayRole and section in COL_LABELS:
+            return COL_LABELS[section]
+        return super().headerData(section, orientation, role)
+
+
+def size_group(n):
+    for lim, label in ((0, "Leer"), (16 * 1024, "Winzig (0–16 KB)"), (1024 ** 2, "Klein (16 KB–1 MB)"),
+                       (128 * 1024 ** 2, "Mittel (1–128 MB)"), (1024 ** 3, "Groß (128 MB–1 GB)"),
+                       (4 * 1024 ** 3, "Riesig (1–4 GB)")):
+        if n <= lim:
+            return label
+    return "Gigantisch (> 4 GB)"
+
+
+SIZE_GROUP_ORDER = ["Leer", "Winzig (0–16 KB)", "Klein (16 KB–1 MB)", "Mittel (1–128 MB)", "Groß (128 MB–1 GB)",
+                    "Riesig (1–4 GB)", "Gigantisch (> 4 GB)"]
+
+
+def date_group(dt):
+    from PySide6.QtCore import QDate
+    d = dt.date()
+    today = QDate.currentDate()
+    days = d.daysTo(today)
+    if days <= 0:
+        return 0, "Heute"
+    if days == 1:
+        return 1, "Gestern"
+    week_start = today.addDays(-(today.dayOfWeek() - 1))
+    if d >= week_start:
+        return 2, "Anfang dieser Woche"
+    if d >= week_start.addDays(-7):
+        return 3, "Letzte Woche"
+    if d.year() == today.year() and d.month() == today.month():
+        return 4, "Anfang dieses Monats"
+    last_month = today.addMonths(-1)
+    if d.year() == last_month.year() and d.month() == last_month.month():
+        return 5, "Letzter Monat"
+    if d.year() == today.year():
+        return 6, "Anfang dieses Jahres"
+    return 7, "Früher"
 
 
 class FileProxy(QSortFilterProxyModel):
@@ -1189,6 +1472,9 @@ class FileProxy(QSortFilterProxyModel):
         self.thumbnails = False
         self.show_ext = True
         self.folders_first = True
+        self.folder_sizes = False
+        self.group = "none"
+        self.meta = None
         self.collator = QCollator(LOCALE)
         self.collator.setNumericMode(True)
         self.collator.setCaseSensitivity(Qt.CaseInsensitive)
@@ -1210,17 +1496,93 @@ class FileProxy(QSortFilterProxyModel):
             return self.pattern in name.casefold()
         return True
 
+    def group_of(self, src):
+        """(Reihenfolge, Überschrift) der Gruppe eines Eintrags."""
+        fs = self.fs
+        g = self.group
+        is_dir = fs.isDir(src)
+        if g == "type":
+            t = self._type(src)
+            return (0 if is_dir else 1, t), t
+        if g == "date":
+            o, label = date_group(fs.lastModified(src))
+            return (o, ""), label
+        if g == "size":
+            if is_dir:
+                return (-1, ""), "Ordner"
+            label = size_group(fs.size(src))
+            return (SIZE_GROUP_ORDER.index(label), ""), label
+        if g == "name":
+            ch = (fs.fileName(src)[:1] or "#").upper()
+            if not ch.isalpha():
+                ch = "0–9" if ch.isdigit() else "#"
+            return (0 if ch in ("#", "0–9") else 1, ch), ch
+        return (0, ""), ""
+
+    def size_of(self, src):
+        if self.fs.isDir(src):
+            if self.folder_sizes and self.meta is not None:
+                v = self.meta.get(self.fs.filePath(src), "dirsize")
+                return v if isinstance(v, int) else -1
+            return -1
+        return self.fs.size(src)
+
+    def extra_value(self, src, col, display=True):
+        """Werte der zusätzlichen Spalten (Medien-Infos aus dem Hintergrund)."""
+        fs = self.fs
+        if col == COL_CREATED:
+            dt = QFileInfo(fs.filePath(src)).birthTime()
+            if not dt.isValid():
+                dt = QFileInfo(fs.filePath(src)).metadataChangeTime()
+            return LOCALE.toString(dt, "dd.MM.yyyy HH:mm") if display else dt
+        if fs.isDir(src) or self.meta is None:
+            return "" if display else None
+        path = fs.filePath(src)
+        suf = Path(path).suffix[1:].lower()
+        if col == COL_DIMS:
+            if suf in IMAGE_SUFFIXES:
+                v = self.meta.get(path, "dims")
+            elif suf in VIDEO_SUFFIXES:
+                v = (self.meta.get(path, "media") or {}).get("dims")
+            else:
+                return "" if display else None
+            if not v:
+                return "" if display else None
+            return f"{v[0]} × {v[1]}" if display else v[0] * v[1]
+        if suf not in MEDIA_SUFFIXES:
+            return "" if display else None
+        info = self.meta.get(path, "media") or {}
+        if col == COL_LENGTH:
+            d = info.get("duration")
+            return (fmt_duration(d) if d else "") if display else d
+        if col == COL_ARTIST:
+            return info.get("artist") or info.get("album_artist") or ""
+        return ""
+
     def lessThan(self, left, right):
         fs = self.fs
         ldir, rdir = fs.isDir(left), fs.isDir(right)
         asc = self.sortOrder() == Qt.AscendingOrder
+        if self.group != "none":
+            gl, gr = self.group_of(left)[0], self.group_of(right)[0]
+            if gl != gr:
+                return (gl < gr) if asc else (gl > gr)       # Gruppen immer in fester Reihenfolge
         if self.folders_first and ldir != rdir:
             return ldir if asc else rdir
         col = left.column()
-        if col == COL_SIZE and not ldir and not rdir:
-            a, b = fs.size(left), fs.size(right)
+        if col == COL_SIZE:
+            a, b = self.size_of(left), self.size_of(right)
             if a != b:
                 return a < b
+        elif col in EXTRA_COLS:
+            a, b = self.extra_value(left, col, False), self.extra_value(right, col, False)
+            if a != b and a is not None and b is not None:
+                try:
+                    return a < b
+                except TypeError:
+                    pass
+            if (a is None) != (b is None):
+                return b is None
         elif col == COL_DATE:
             a, b = fs.lastModified(left), fs.lastModified(right)
             if a != b:
@@ -1247,7 +1609,14 @@ class FileProxy(QSortFilterProxyModel):
                 if "." in name[1:]:
                     return name.rsplit(".", 1)[0]
             if col == COL_SIZE:
-                return "" if self.fs.isDir(src) else human_size(self.fs.size(src))
+                if self.fs.isDir(src):
+                    if not self.folder_sizes:
+                        return ""
+                    v = self.size_of(src)
+                    return human_size(v) if v >= 0 else "…"
+                return human_size(self.fs.size(src))
+            if col in EXTRA_COLS:
+                return self.extra_value(src, col)
             if col == COL_TYPE:
                 return self._type(src)
             if col == COL_DATE:
@@ -1258,7 +1627,7 @@ class FileProxy(QSortFilterProxyModel):
             if self.fs.isDir(src):
                 return f"{name}\nOrdner\nGeändert: {date}"
             return f"{name}\nTyp: {self._type(src)}\nGröße: {human_size(self.fs.size(src))}\nGeändert: {date}"
-        elif role == Qt.TextAlignmentRole and col == COL_SIZE:
+        elif role == Qt.TextAlignmentRole and col in (COL_SIZE, COL_LENGTH):
             return int(Qt.AlignRight | Qt.AlignVCenter)
         elif role == Qt.DecorationRole and col == COL_NAME and self.thumbnails:
             path = self.fs.filePath(src)
@@ -1272,6 +1641,13 @@ class FileProxy(QSortFilterProxyModel):
         if orientation == Qt.Horizontal and role == Qt.DisplayRole and section in COL_LABELS:
             return COL_LABELS[section]
         return super().headerData(section, orientation, role)
+
+    def _meta_updated(self, path):
+        src = self.fs.index(path)
+        if src.isValid():
+            a = self.mapFromSource(src)
+            if a.isValid():
+                self.dataChanged.emit(a.siblingAtColumn(0), a.siblingAtColumn(N_COLS - 1), [Qt.DisplayRole])
 
     def _thumb_updated(self, path):
         src = self.fs.index(path)
@@ -1699,7 +2075,26 @@ class PreviewPane(QWidget):
         lines.insert(0, "Typ: " + ("Dateiordner" if fi.isDir() else mt.comment()))
         if not fi.isDir():
             lines.append(f"Größe: {human_size(fi.size())}")
+        else:
+            try:
+                with os.scandir(path) as it:
+                    n = sum(1 for _ in it)
+                lines.append(f"Inhalt: {n} Element" + ("" if n == 1 else "e"))
+            except OSError:
+                pass
+        if not fi.isDir() and fi.suffix().lower() in MEDIA_SUFFIXES and fi.size() > 0:
+            info = probe_media(path)
+            if info.get("duration"):
+                lines.append(f"Länge: {fmt_duration(info['duration'])}")
+            if info.get("dims"):
+                lines.append(f"Abmessungen: {info['dims'][0]} × {info['dims'][1]}")
+            for key, label in (("title", "Titel"), ("artist", "Interpret"), ("album", "Album")):
+                if info.get(key):
+                    lines.append(f"{label}: {info[key]}")
         lines.append("Geändert: " + LOCALE.toString(fi.lastModified(), "dd.MM.yyyy HH:mm"))
+        born = fi.birthTime()
+        if born.isValid():
+            lines.append("Erstellt: " + LOCALE.toString(born, "dd.MM.yyyy HH:mm"))
         self.info.setText("\n".join(lines))
         if not fi.isDir() and mt.inherits("text/plain") and fi.size() < 20_000_000:
             try:
@@ -2142,6 +2537,7 @@ class OptionsDialog(QDialog):
         f.addRow("", check("statusBar", "Statusleiste anzeigen"))
         f.addRow("", check("pcFolders", "„Dieser PC“: persönliche Ordner über den Laufwerken anzeigen"))
         f.addRow("", check("infoTips", "Infotip beim Drüberfahren (Typ, Größe, Datum)"))
+        f.addRow("", check("folderSizes", "Ordnergröße anzeigen (wird im Hintergrund berechnet, nicht auf Netzlaufwerken)"))
         f.addRow("Markieren:", check("checkBoxes", "Kontrollkästchen zum Markieren anzeigen"))
         f.addRow("Löschen:", check("confirmTrash", "Vor dem Verschieben in den Papierkorb nachfragen"))
         tabs.addTab(w, "Verhalten")
@@ -2249,6 +2645,7 @@ class Explorer(QMainWindow):
         self.colors = DARK
         self.side_row = 30
         self.view_mode = "details"
+        self.icon_size = 112
 
         loc = QStandardPaths.writableLocation
         for loc_id, icon in ((QStandardPaths.DesktopLocation, "user-desktop"), (QStandardPaths.DownloadLocation, "folder-download"),
@@ -2256,7 +2653,7 @@ class Explorer(QMainWindow):
                              (QStandardPaths.MusicLocation, "folder-music"), (QStandardPaths.MoviesLocation, "folder-videos")):
             if loc(loc_id) and loc(loc_id) != HOME:
                 SPECIAL_DIRS[loc(loc_id)] = icon + "|folder"
-        self.fs = QFileSystemModel()
+        self.fs = NeoFS()
         self.icon_provider = IconProvider()
         self.undo_stack = []
         self.fs.setIconProvider(self.icon_provider)
@@ -2264,6 +2661,9 @@ class Explorer(QMainWindow):
         self.fs.setRootPath("")
         self.thumbs = ThumbCache()
         self.proxy = FileProxy(self.fs, self.thumbs)
+        self.meta = MetaCache()
+        self.proxy.meta = self.meta
+        self.meta.updated.connect(self.proxy._meta_updated)
         self.proxy.drop_handler = self.handle_drop
         self.fs.directoryLoaded.connect(lambda p: self.update_status() if p == self.current else None)
         self._tree_timer = QTimer(self)
@@ -2438,8 +2838,13 @@ class Explorer(QMainWindow):
 
         sort_menu = QMenu(self)
         self.sort_actions = {}
-        for col in (COL_NAME, COL_DATE, COL_TYPE, COL_SIZE):
+        for col in (COL_NAME, COL_DATE, COL_TYPE, COL_SIZE, *EXTRA_COLS):
             self.sort_actions[col] = self._act(sort_menu, None, COL_LABELS[col], lambda c=col: self.sort_by(c), True)
+        sort_menu.addSeparator()
+        self.group_menu = sort_menu.addMenu("Gruppieren nach")
+        self.group_actions = {}
+        for key, label in GROUPS:
+            self.group_actions[key] = self._act(self.group_menu, None, label, lambda k=key: self.set_option("groupBy", k), True)
         sort_menu.addSeparator()
         self.act_asc = self._act(sort_menu, None, "Aufsteigend", lambda: self.sort_by(None, Qt.AscendingOrder), True)
         self.act_desc = self._act(sort_menu, None, "Absteigend", lambda: self.sort_by(None, Qt.DescendingOrder), True)
@@ -2449,8 +2854,11 @@ class Explorer(QMainWindow):
         self.view_actions = {}
         for key, label, icon in (("xl", "Extra große Symbole", "view-preview"), ("large", "Große Symbole", "view-list-icons"),
                                  ("medium", "Mittelgroße Symbole", "view-list-icons"), ("small", "Kleine Symbole", "view-list-icons"),
-                                 ("details", "Details", "view-list-details")):
-            self.view_actions[key] = self._act(view_menu, icon, label, lambda k=key: self.set_view_mode(k), True)
+                                 ("list", "Liste", "view-list-text"), ("details", "Details", "view-list-details"),
+                                 ("tiles", "Kacheln", "view-list-tree|view-list-icons"), ("content", "Inhalt", "view-list-details")):
+            n = VIEW_SHORTCUT_MODES.index(key) + 1
+            self.view_actions[key] = self._act(view_menu, icon, f"{label}\tStrg+Umschalt+{n}",
+                                               lambda k=key: self.set_view_mode(k), True)
         view_menu.addSeparator()
         self._act(view_menu, None, "Diese Ansicht für alle Ordner übernehmen", self.view_for_all_folders)
         self.act_compact = self._act(view_menu, None, "Kompakte Ansicht",
@@ -2845,13 +3253,16 @@ class Explorer(QMainWindow):
         hdr.moveSection(hdr.visualIndex(COL_DATE), 1)
         hdr.moveSection(hdr.visualIndex(COL_TYPE), 2)
         state = self.settings.value("headerState")
-        if state:
-            hdr.restoreState(state)
-        else:
+        if not state or not hdr.restoreState(state) or hdr.count() != N_COLS:
             hdr.resizeSection(COL_NAME, 380)
             hdr.resizeSection(COL_DATE, 150)
             hdr.resizeSection(COL_TYPE, 180)
             hdr.resizeSection(COL_SIZE, 100)
+            for c in EXTRA_COLS:
+                hdr.resizeSection(c, 130)
+        shown = {int(x) for x in self.cfg["extraCols"].split(",") if x.strip().isdigit()}
+        for c in EXTRA_COLS:
+            hdr.setSectionHidden(c, c not in shown)
         hdr.setContextMenuPolicy(Qt.CustomContextMenu)
         hdr.customContextMenuRequested.connect(self._header_menu)
         hdr.sortIndicatorChanged.connect(self._sort_changed)
@@ -2875,11 +3286,20 @@ class Explorer(QMainWindow):
     def _header_menu(self, pos):
         hdr = self.details.header()
         m = QMenu(self)
-        for col in (COL_DATE, COL_TYPE, COL_SIZE):
+        def toggle(c, v):
+            hdr.setSectionHidden(c, not v)
+            self.cfg["extraCols"] = ",".join(str(x) for x in EXTRA_COLS if not hdr.isSectionHidden(x))
+        for col in (COL_DATE, COL_TYPE, COL_SIZE, None, *EXTRA_COLS):
+            if col is None:
+                m.addSeparator()
+                continue
             a = m.addAction(COL_LABELS[col])
             a.setCheckable(True)
             a.setChecked(not hdr.isSectionHidden(col))
-            a.toggled.connect(lambda v, c=col: hdr.setSectionHidden(c, not v))
+            a.toggled.connect(lambda v, c=col: toggle(c, v))
+        if not HAS_FFPROBE:
+            m.addSeparator()
+            m.addAction("Länge/Interpret brauchen ffmpeg").setEnabled(False)
         m.addSeparator()
         m.addAction("Spaltenbreite anpassen", lambda: [self.details.resizeColumnToContents(c) for c in COL_LABELS])
         m.exec(hdr.mapToGlobal(pos))
@@ -3008,6 +3428,12 @@ class Explorer(QMainWindow):
 
         self.proxy.show_ext = cfg["showExtensions"]
         self.proxy.infotips = cfg["infoTips"]
+        self.proxy.group = cfg["groupBy"] if cfg["groupBy"] in dict(GROUPS) else "none"
+        if getattr(self, "current", None) and self.current != THIS_PC:
+            self.proxy.folder_sizes = cfg["folderSizes"] and not is_network(self.current)
+        self.details.setUniformRowHeights(self.proxy.group == "none")
+        for k, a in getattr(self, "group_actions", {}).items():
+            a.setChecked(k == self.proxy.group)
         self.proxy.folders_first = cfg["foldersFirst"]
         filt = QDir.AllEntries | QDir.NoDotAndDotDot | QDir.AllDirs | QDir.System
         if cfg["showHidden"]:
@@ -3159,6 +3585,7 @@ class Explorer(QMainWindow):
             return
         self.fs.setRootPath(path)
         src = self.fs.index(path)
+        self.proxy.folder_sizes = self.cfg["folderSizes"] and not is_network(path)
         self.proxy.set_root(src)
         idx = self.proxy.mapFromSource(src)
         self.details.setRootIndex(idx)
@@ -3230,6 +3657,7 @@ class Explorer(QMainWindow):
 
     def refresh(self):
         self.thumbs.clear()
+        self.meta.clear()
         self.fill_sidebar()
         self.navigate(self.current, add=False)
 
@@ -3305,7 +3733,7 @@ class Explorer(QMainWindow):
 
     # ── Ansicht ──
     def _update_thumbnail_flag(self):
-        on = (self.cfg["thumbnails"] and self.view_mode not in ("details", "small") and self.current != THIS_PC
+        on = (self.cfg["thumbnails"] and self.view_mode not in ("details", "small", "list") and self.current != THIS_PC
               and (self.cfg["netThumbnails"] or not is_network(self.current)))
         if on != self.proxy.thumbnails:
             self.proxy.thumbnails = on
@@ -3344,7 +3772,7 @@ class Explorer(QMainWindow):
 
     def set_view_mode(self, mode, save=True, size=None):
         presets = self.ICON_PRESETS
-        if mode not in presets and mode not in ("small", "details", "custom"):
+        if mode not in presets and mode not in ("small", "list", "details", "custom", "tiles", "content"):
             mode = "details"
         self.view_mode = mode
         if mode in presets:
@@ -3356,12 +3784,26 @@ class Explorer(QMainWindow):
             if not on_pc:
                 self.views.setCurrentWidget(self.details)
         else:
-            if mode == "small":
+            row = self.colors.get("row", 28)
+            if mode in ("small", "list"):
+                # Kleine Symbole: Zeile für Zeile; Liste: Spalte für Spalte
+                self.icons.setViewMode(QListView.ListMode)
+                self.icons.setFlow(QListView.LeftToRight if mode == "small" else QListView.TopToBottom)
+                self.icons.setWrapping(True)
+                self.icons.setGridSize(QSize(240 if mode == "small" else 260, row + 2))
+                self.icons.setIconSize(QSize(20, 20))
+            elif mode == "tiles":
+                self.icons.setViewMode(QListView.ListMode)
+                self.icons.setFlow(QListView.LeftToRight)
+                self.icons.setWrapping(True)
+                self.icons.setIconSize(QSize(48, 48))
+                self.icons.setGridSize(QSize(300, 72))
+            elif mode == "content":
                 self.icons.setViewMode(QListView.ListMode)
                 self.icons.setFlow(QListView.TopToBottom)
-                self.icons.setWrapping(True)
-                self.icons.setGridSize(QSize(260, self.colors.get("row", 28) + 2))
-                self.icons.setIconSize(QSize(20, 20))
+                self.icons.setWrapping(False)
+                self.icons.setIconSize(QSize(48, 48))
+                self.icons.setGridSize(QSize(max(400, self.icons.viewport().width() - 4), 66))
             else:
                 s = self.icon_size
                 self.icons.setViewMode(QListView.IconMode)
@@ -3377,7 +3819,8 @@ class Explorer(QMainWindow):
         self.btn_icons.setChecked(mode != "details")
         if hasattr(self, "zoom"):
             self.zoom.blockSignals(True)
-            self.zoom.setValue(32 if mode == "small" else getattr(self, "icon_size", 112))
+            self.zoom.setValue(32 if mode in ("small", "list") else 48 if mode in ("tiles", "content")
+                               else getattr(self, "icon_size", 112))
             self.zoom.blockSignals(False)
             self._update_zoom_visibility()
         self._update_thumbnail_flag()
@@ -3387,13 +3830,13 @@ class Explorer(QMainWindow):
                 self.cfg.s.setValue(self._folder_key(self.current), f"{mode}|{self.icon_size}")
             else:
                 self.cfg["viewMode"] = mode
-                if mode not in ("details", "small"):
+                if mode not in ("details", "small", "list", "tiles", "content"):
                     self.cfg["iconSize"] = self.icon_size
             self.update_status()
 
     def _update_zoom_visibility(self):
         if hasattr(self, "zoom"):
-            self.zoom.setVisible(self.current != THIS_PC and self.view_mode != "details")
+            self.zoom.setVisible(self.current != THIS_PC and self.view_mode not in ("details", "tiles", "content"))
 
     def set_icon_size(self, size):
         size = int(size)
@@ -4177,6 +4620,7 @@ class Explorer(QMainWindow):
             view_m.addAction(self.act_hidden)
             view_m.addAction(self.act_ext)
             view_m.addAction(self.act_preview)
+            m.addMenu(self.group_menu)
             m.addAction(theme_icon("view-refresh"), "Aktualisieren", self.refresh)
             m.addSeparator()
             if self.current not in self.pinned() and self.current != HOME:
@@ -4268,6 +4712,7 @@ class Explorer(QMainWindow):
             sort_m.addSeparator()
             sort_m.addAction(self.act_asc)
             sort_m.addAction(self.act_desc)
+            m.addMenu(self.group_menu)
             m.addAction(theme_icon("view-refresh"), "Aktualisieren", self.refresh)
             if "terminal" in items:
                 m.addAction(theme_icon("utilities-terminal"), "Im Terminal öffnen", self.open_terminal)
@@ -4290,6 +4735,9 @@ class Explorer(QMainWindow):
     # ── Ereignisse ──
     def eventFilter(self, obj, ev):
         t = ev.type()
+        if t == QEvent.Resize and getattr(self, "view_mode", "") == "content" and hasattr(self, "icons") \
+                and obj is self.icons.viewport():
+            QTimer.singleShot(0, lambda: self.icons.setGridSize(QSize(max(400, self.icons.viewport().width() - 4), 66)))
         if t == QEvent.Polish and isinstance(obj, QMenu):
             round_menu(obj)
             return False
