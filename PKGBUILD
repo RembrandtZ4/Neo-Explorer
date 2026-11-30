@@ -12,8 +12,11 @@ optdepends=('kio-fuse: Netzwerkadressen (smb://, sftp:// …) öffnen'
             'konsole: Im Terminal öffnen'
             'qt6-imageformats: Vorschaubilder für WebP, TIFF u. a.'
             'ffmpegthumbnailer: Vorschaubilder für Videos (alternativ ffmpeg)'
-            'ffmpeg: Vorschaubilder für Videos'
-            'poppler: Vorschaubilder für PDFs')
+            'ffmpeg: Vorschaubilder für Videos, Spalten Länge/Interpret'
+            'poppler: Vorschaubilder für PDFs'
+            '7zip: Entpacken/Komprimieren (7z, RAR entpacken)'
+            'exiftran: Bilder verlustfrei drehen'
+            'libx11: Unschärfe hinter dem Fenster (über XWayland)')
 # makepkg findet lokale Quellen nur über den Dateinamen – deshalb flach halten
 source=('neoexplorer.py' 'neoexplorer.desktop' 'neoexplorer.svg' 'LICENSE')
 sha256sums=('SKIP' 'SKIP' 'SKIP' 'SKIP')

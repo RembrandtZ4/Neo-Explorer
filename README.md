@@ -14,6 +14,20 @@ Written in Python with PySide6 (Qt 6), German interface.
 
 <sub>Demo screenshots – Neo11 look with [Neo11-Icons](https://github.com/RembrandtZ4/Neo11-Icons) / Demo-Screenshots im Neo11-Look</sub>
 
+## New in 1.2.12 – 1.2.17
+
+- **Search in subfolders** like Windows: typing filters the folder at once, a moment later all subfolders are searched (results with their folder, optional)
+- **Recent** (recently opened files) and **Gallery** (all pictures and videos, newest first, more folders can be added) in the navigation pane
+- **More views**: list, tiles, content; **group by** name, type, date (Today / Yesterday / Last week …) or size
+- **More detail columns**: date created, dimensions, length, artist (length/artist need `ffmpeg`); **folder sizes** computed in the background
+- **Details in the preview pane**: folder contents, length, dimensions, title, artist, album, created
+- **Copying like TeraCopy**: own progress window with speed, time left, pause, skip, a **queue** for several jobs and optional **verification** (checksums read back from disk) – or the KDE system progress instead
+- **Undo** (Ctrl+Z) for move, copy, rename, new and delete; rename several files at once (“Name (1)”, “Name (2)” …)
+- Context menu: **extract / compress** (ZIP, 7z, TAR, RAR if `rar` is installed), rotate pictures, set as wallpaper, **New** with templates, create shortcut; adjustable width
+- **Translucent, continuous surface** like NeoNote with blur behind (KWin), translucent context menus (optional)
+- Drag a **tab out** of the tab bar to open it in its own window; checkboxes for selecting; info tips; This PC with your personal folders; F11, F4, Ctrl+Shift+1…8
+- Navigation icons from the icon theme (e.g. Win11), own Neo11 icons optional
+
 ## Features (1.2)
 
 - **This PC** page like Windows 11: every drive as a tile with a usage bar and free/total space (red when over 90 % full), network drives separately
@@ -63,6 +77,20 @@ Remove: `sudo pacman -R neo-explorer`
 # Neo Explorer (Deutsch)
 
 Ein Dateimanager für KDE Plasma, der aussieht und sich bedient wie der Explorer von Windows 11 – im dunklen Neo11-Silber-Look.
+
+## Neu in 1.2.12 – 1.2.17
+
+- **Suche in Unterordnern** wie bei Windows: Tippen filtert sofort den Ordner, kurz danach werden alle Unterordner durchsucht (Treffer mit Ordner, abschaltbar)
+- **Zuletzt verwendet** (zuletzt geöffnete Dateien) und **Katalog** (alle Bilder und Videos, neueste zuerst, weitere Ordner hinzufügbar) in der Navigation
+- **Weitere Ansichten**: Liste, Kacheln, Inhalt; **Gruppieren nach** Name, Typ, Datum (Heute / Gestern / Letzte Woche …) oder Größe
+- **Weitere Spalten**: Erstelldatum, Abmessungen, Länge, Interpret (Länge/Interpret brauchen `ffmpeg`); **Ordnergrößen** im Hintergrund berechnet
+- **Detailbereich im Vorschaufenster**: Ordnerinhalt, Länge, Abmessungen, Titel, Interpret, Album, Erstellt
+- **Kopieren wie TeraCopy**: eigenes Fortschrittsfenster mit Tempo, Restzeit, Pause, Überspringen, **Warteschlange** für mehrere Aufträge und **Prüfen** (Prüfsumme frisch von der Platte gelesen) – wahlweise die KDE-Systemanzeige
+- **Rückgängig** (Strg+Z) für Verschieben, Kopieren, Umbenennen, Neu und Löschen; mehrere Dateien auf einmal umbenennen („Name (1)“, „Name (2)“ …)
+- Kontextmenü: **Entpacken / Komprimieren** (ZIP, 7z, TAR, RAR wenn `rar` installiert ist), Bilder drehen, als Hintergrundbild, **Neu** mit Vorlagen, Verknüpfung erstellen; Breite einstellbar
+- **Durchscheinende, durchgehende Fläche** wie bei NeoNote mit Unschärfe dahinter (KWin), durchscheinende Kontextmenüs (abschaltbar)
+- **Tab herausziehen** öffnet ihn in einem eigenen Fenster; Kontrollkästchen zum Markieren; Infotips; „Dieser PC“ mit persönlichen Ordnern; F11, F4, Strg+Umschalt+1…8
+- Navigationssymbole aus dem Symbolpaket (z. B. Win11), eigene Neo11-Symbole wahlweise
 
 ## Funktionen (1.2)
 
