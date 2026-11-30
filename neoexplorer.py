@@ -32,7 +32,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComb
 
 APP_NAME = "Neo Explorer"
 APP_ID = "neoexplorer"
-VERSION = "1.2.18"
+VERSION = "1.2.19"
 
 LOCALE = QLocale(QLocale.German, QLocale.Germany)
 MIME_DB = QMimeDatabase()
@@ -109,6 +109,7 @@ KIOFUSE_RE = re.compile(r"^(/run/user/\d+/kio-fuse-[^/]+/)([^/]+)/(.*)$")
 DEFAULTS = {
     "theme": "dark",            # dark | light | system
     "listsLight": False,        # bei dunklem Design: Seitenleiste, Dateiliste und Vorschau hell
+    "ownTitlebar": True,        # Tabs in der Titelleiste wie Windows 11 (eigene Fensterknöpfe, nach Neustart)
     "glass": False,             # durchgehende, durchscheinende Fläche (wie NeoNote) – wirkt nach Neustart
     "glassOpacity": 80,         # Deckkraft in Prozent
     "glassBlur": True,          # Unschärfe dahinter (KWin; startet dafür über XWayland)
@@ -191,7 +192,7 @@ ROW_HEIGHTS = {"compact": (24, 26), "normal": (28, 30), "spacious": (34, 36)}  #
 STYLE = """
 QDialog { background: %(window)s; color: %(text)s; }
 QMainWindow { background: %(mainwin)s; color: %(text)s; }
-QWidget#central { background: %(central)s; color: %(text)s; }
+QWidget#central { background: %(central)s; color: %(text)s; border: %(cborder)s; }
 QWidget { color: %(text)s; font-size: %(font)spt; }
 QWidget#tabstrip { background: %(strip)s; }
 QWidget#topbar, QWidget#commandbar { background: %(bar)s; }
@@ -206,6 +207,10 @@ QTabBar#tabs QToolButton#tabclose { padding: 0; border-radius: 4px; font-size: 8
     min-height: 18px; max-height: 18px; color: %(textDim)s; background: transparent; }
 QTabBar#tabs QToolButton#tabclose:hover { background: %(hover2)s; color: %(text)s; }
 QToolButton#newtab { margin-top: 6px; padding: 4px; }
+QToolButton#winbtn { border: none; border-radius: 0; padding: 0; min-width: 46px; max-width: 46px; min-height: 36px; }
+QToolButton#winbtn:hover { background: %(hover2)s; }
+QToolButton#winclose { border: none; border-radius: 0; padding: 0; min-width: 46px; max-width: 46px; min-height: 36px; }
+QToolButton#winclose:hover { background: #c42b1c; color: #ffffff; }
 QToolButton { background: transparent; border: 1px solid transparent; border-radius: 5px; padding: 4px 7px; color: %(text)s; }
 QToolButton:hover { background: %(hover)s; }
 QToolButton:pressed, QToolButton:checked { background: %(hover2)s; }
@@ -3217,6 +3222,7 @@ class OptionsDialog(QDialog):
         f.addRow("Symbole:", combo("iconTheme", [("auto", "Automatisch (Win11, wenn installiert)"), ("system", "Wie das System"),
                                                 ("win11", "Win11"), ("breeze", "Breeze"), ("breeze-dark", "Breeze Dark")]))
         f.addRow("", check("neoNavIcons", "Eigene Neo11-Navigationssymbole statt Symbolpaket"))
+        f.addRow("Titelleiste:", check("ownTitlebar", "Tabs in der Titelleiste wie Windows 11 (nach Neustart)"))
         f.addRow("Transparenz:", check("glass", "Durchscheinende Fläche wie NeoNote (nach Neustart)"))
         op_row = QHBoxLayout()
         op = QSlider(Qt.Horizontal)
@@ -3510,6 +3516,9 @@ class Explorer(QMainWindow):
         self.colors = DARK
         self.side_row = 30
         self.glass = self.cfg["glass"]                    # Umschalten wirkt erst nach Neustart
+        self.frameless = self.cfg["ownTitlebar"]
+        if self.frameless:
+            self.setWindowFlag(Qt.FramelessWindowHint, True)
         if self.glass:
             self.setAttribute(Qt.WA_TranslucentBackground, True)
         self.view_mode = "details"
@@ -3661,7 +3670,54 @@ class Explorer(QMainWindow):
         plus.setObjectName("newtab")
         lay.addWidget(plus)
         lay.addStretch(1)
+        self.tabstrip = w
+        if self.frameless:
+            lay.setContentsMargins(6, 0, 0, 0)
+            w.installEventFilter(self)
+            for name, text, tip, slot in (("winbtn", "\u2014", "Minimieren", self.showMinimized),
+                                          ("winbtn", "\u25a1", "Maximieren", self.toggle_maximized),
+                                          ("winclose", "\u2715", "Schließen", self.close)):
+                b = QToolButton()
+                b.setObjectName(name)
+                b.setText(text)
+                b.setToolTip(tip)
+                b.setAutoRaise(True)
+                b.clicked.connect(slot)
+                lay.addWidget(b, 0, Qt.AlignTop)
+                if tip == "Maximieren":
+                    self.btn_max = b
         return w
+
+    def toggle_maximized(self):
+        if self.isMaximized():
+            self.showNormal()
+        else:
+            self.showMaximized()
+
+    def changeEvent(self, e):
+        super().changeEvent(e)
+        if e.type() == QEvent.WindowStateChange and getattr(self, "btn_max", None):
+            maxed = self.isMaximized()
+            self.btn_max.setText("\u2750" if maxed else "\u25a1")
+            self.apply_settings()                     # Rand nur im nicht maximierten Fenster
+            self.btn_max.setToolTip("Verkleinern" if maxed else "Maximieren")
+
+    def _resize_edges(self, gpos):
+        """Ränder eines rahmenlosen Fensters zum Ziehen der Größe (6 px)."""
+        if not self.frameless or self.isMaximized() or self.isFullScreen():
+            return Qt.Edges()
+        p = self.mapFromGlobal(gpos)
+        m, w, h = 6, self.width(), self.height()
+        e = Qt.Edges()
+        if p.x() < m:
+            e |= Qt.LeftEdge
+        elif p.x() > w - m:
+            e |= Qt.RightEdge
+        if p.y() < m:
+            e |= Qt.TopEdge
+        elif p.y() > h - m:
+            e |= Qt.BottomEdge
+        return e
 
     def _build_topbar(self):
         w = QWidget()
@@ -4275,7 +4331,8 @@ class Explorer(QMainWindow):
             c.update(accent=accent, accentStrong=on_light, sel=hex_rgba(accent, 0.15 if light else 0.24))
         row, self.side_row = ROW_HEIGHTS.get(cfg["density"], ROW_HEIGHTS["normal"])
         c.update(row=row, font=cfg["fontSize"], ctxw=cfg["ctxWidth"])
-        c.update(mainwin=c["window"], central=c["window"], statusbg=c["window"], tabsel=c["bar"])
+        c.update(mainwin=c["window"], central=c["window"], statusbg=c["window"], tabsel=c["bar"],
+                 cborder=f"1px solid {c['border']}" if self.frameless and not self.isMaximized() else "none")
         ICON_PREFS["neoNav"] = cfg["neoNavIcons"]
         if self.glass:
             # Eine durchgehende, durchscheinende Fläche: nur das Fenster malt, alles andere ist durchsichtig
@@ -4297,7 +4354,8 @@ class Explorer(QMainWindow):
                 lc.update(accent=on_light, accentStrong="#8a8a8a", sel="rgba(0,0,0,0.09)")
             else:
                 lc.update(accent=on_light, accentStrong=on_light, sel=hex_rgba(on_light, 0.15))
-            lc.update(row=row, font=cfg["fontSize"], ctxw=cfg["ctxWidth"])
+            lc.update(row=row, font=cfg["fontSize"], ctxw=cfg["ctxWidth"], mainwin=lc["window"], central=lc["window"],
+                      statusbg=lc["window"], tabsel=lc["bar"], cborder="none")
         else:
             lc = c
         self.pane_colors = lc
@@ -5791,6 +5849,31 @@ class Explorer(QMainWindow):
     # ── Ereignisse ──
     def eventFilter(self, obj, ev):
         t = ev.type()
+        if self.frameless and t in (QEvent.MouseMove, QEvent.MouseButtonPress, QEvent.MouseButtonDblClick) \
+                and isinstance(obj, QWidget) and obj.window() is self:
+            gpos = ev.globalPosition().toPoint()
+            edges = self._resize_edges(gpos)
+            if t == QEvent.MouseMove and not ev.buttons():
+                shapes = {Qt.LeftEdge: Qt.SizeHorCursor, Qt.RightEdge: Qt.SizeHorCursor,
+                          Qt.TopEdge: Qt.SizeVerCursor, Qt.BottomEdge: Qt.SizeVerCursor,
+                          Qt.LeftEdge | Qt.TopEdge: Qt.SizeFDiagCursor, Qt.RightEdge | Qt.BottomEdge: Qt.SizeFDiagCursor,
+                          Qt.RightEdge | Qt.TopEdge: Qt.SizeBDiagCursor, Qt.LeftEdge | Qt.BottomEdge: Qt.SizeBDiagCursor}
+                shape = shapes.get(edges)
+                if shape is not None:
+                    self.setCursor(shape)
+                    self._edge_cursor = True
+                elif getattr(self, "_edge_cursor", False):
+                    self.unsetCursor()
+                    self._edge_cursor = False
+            elif t == QEvent.MouseButtonPress and ev.button() == Qt.LeftButton and edges:
+                self.windowHandle().startSystemResize(edges)
+                return True
+            elif obj is getattr(self, "tabstrip", None) and ev.button() == Qt.LeftButton:
+                if t == QEvent.MouseButtonDblClick:
+                    self.toggle_maximized()
+                else:
+                    self.windowHandle().startSystemMove()
+                return True
         if hasattr(self, "tabbar") and obj is self.tabbar and self.cfg["tabDragOut"]:
             if t == QEvent.MouseButtonPress and ev.button() == Qt.LeftButton:
                 self._tab_press = (self.tabbar.tabAt(ev.position().toPoint()), ev.position().toPoint())
