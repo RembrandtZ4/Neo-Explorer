@@ -2,9 +2,12 @@
 # Neo Explorer – Dateimanager im Stil des Windows-11-Explorers für KDE Plasma
 # Copyright (C) 2026 RembrandtZ4 – GPL-3.0-or-later
 
+import ctypes
+import ctypes.util
 import fnmatch
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
@@ -29,7 +32,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComb
 
 APP_NAME = "Neo Explorer"
 APP_ID = "neoexplorer"
-VERSION = "1.2.16"
+VERSION = "1.2.17"
 
 LOCALE = QLocale(QLocale.German, QLocale.Germany)
 MIME_DB = QMimeDatabase()
@@ -106,6 +109,11 @@ KIOFUSE_RE = re.compile(r"^(/run/user/\d+/kio-fuse-[^/]+/)([^/]+)/(.*)$")
 DEFAULTS = {
     "theme": "dark",            # dark | light | system
     "listsLight": False,        # bei dunklem Design: Seitenleiste, Dateiliste und Vorschau hell
+    "glass": False,             # durchgehende, durchscheinende Fläche (wie NeoNote) – wirkt nach Neustart
+    "glassOpacity": 80,         # Deckkraft in Prozent
+    "glassBlur": True,          # Unschärfe dahinter (KWin; startet dafür über XWayland)
+    "glassMenus": True,         # Kontextmenüs ebenfalls durchscheinend
+    "neoNavIcons": False,       # eigene Neo11-Navigationssymbole statt der aus dem Symbolpaket
     "accent": "silver",
     "iconTheme": "auto",        # auto | system | breeze | breeze-dark
     "fontSize": 10,
@@ -181,7 +189,9 @@ LIGHT = dict(strip="#e9e9e9", window="#f3f3f3", bar="#f9f9f9", side="#f9f9f9", b
 ROW_HEIGHTS = {"compact": (24, 26), "normal": (28, 30), "spacious": (34, 36)}  # Liste, Seitenleiste
 
 STYLE = """
-QMainWindow, QDialog, QWidget#central { background: %(window)s; color: %(text)s; }
+QDialog { background: %(window)s; color: %(text)s; }
+QMainWindow { background: %(mainwin)s; color: %(text)s; }
+QWidget#central { background: %(central)s; color: %(text)s; }
 QWidget { color: %(text)s; font-size: %(font)spt; }
 QWidget#tabstrip { background: %(strip)s; }
 QWidget#topbar, QWidget#commandbar { background: %(bar)s; }
@@ -231,7 +241,7 @@ QListWidget#pcfolders::item:selected { background: %(sel)s; color: %(text)s; }
 QLabel#section { font-weight: bold; padding: 6px 2px 2px 2px; }
 QWidget#drivespage { background: %(base)s; }
 QSlider#zoom { min-width: 120px; max-width: 120px; }
-QWidget#statusbar { background: %(window)s; }
+QWidget#statusbar { background: %(statusbg)s; }
 QWidget#statusbar QLabel { color: %(textDim)s; }
 QWidget#preview { background: %(side)s; }
 QPlainTextEdit { background: %(base)s; border: 1px solid %(border)s; border-radius: 6px; padding: 4px; }
@@ -318,8 +328,28 @@ def unique_path(folder, name):
         i += 1
 
 
+ICON_PREFS = {"neoNav": False}
+
+
+def neo_nav_default():
+    """Wahl aus Neo Settings (~/.config/neo11-icons.conf, Schlüssel navigation=neo11) als Vorgabe übernehmen."""
+    try:
+        for line in (Path.home() / ".config/neo11-icons.conf").read_text().splitlines():
+            k, _, v = line.partition("=")
+            if k.strip().lower() == "navigation":
+                return v.strip().lower() in ("neo11", "soft", "flat", "1", "true", "ja")
+    except OSError:
+        pass
+    return False
+
+
+DEFAULTS["neoNavIcons"] = neo_nav_default()
+
+
 def theme_icon(*names):
     for n in names:
+        if n and n.startswith("neo11-nav") and not ICON_PREFS["neoNav"]:
+            continue
         if n:
             ic = QIcon.fromTheme(n)
             if not ic.isNull():
@@ -2351,6 +2381,58 @@ DUMMY_ROLE = Qt.UserRole + 7    # Platzhalter, damit ein noch nicht geladener Or
 LOADED_ROLE = Qt.UserRole + 8
 
 
+def rounded_region(w, h, r):
+    """Abgerundetes Rechteck als Liste kleiner Rechtecke (x, y, b, h) – für die KWin-Unschärfe-Region."""
+    if r <= 0:
+        return []
+    rects = []
+    for y in range(r):
+        dy = r - y - 0.5
+        inset = int(math.ceil(r - math.sqrt(max(0.0, r * r - dy * dy))))
+        rects.append((inset, y, w - 2 * inset, 1))
+        rects.append((inset, h - 1 - y, w - 2 * inset, 1))
+    rects.append((0, r, w, h - 2 * r))
+    return rects
+
+
+def set_kde_blur(widget, on, radius=0):
+    """Unschärfe hinter dem Fenster über _KDE_NET_WM_BLUR_BEHIND_REGION (KWin, X11/XWayland)."""
+    if QGuiApplication.platformName() != "xcb":
+        return False
+    try:
+        lib = ctypes.util.find_library("X11")
+        if not lib:
+            return False
+        x = ctypes.cdll.LoadLibrary(lib)
+        x.XOpenDisplay.restype = ctypes.c_void_p
+        x.XOpenDisplay.argtypes = [ctypes.c_char_p]
+        x.XInternAtom.restype = ctypes.c_ulong
+        x.XInternAtom.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int]
+        x.XChangeProperty.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_ulong,
+                                      ctypes.c_int, ctypes.c_int, ctypes.c_void_p, ctypes.c_int]
+        x.XDeleteProperty.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_ulong]
+        x.XFlush.argtypes = [ctypes.c_void_p]
+        x.XCloseDisplay.argtypes = [ctypes.c_void_p]
+        dpy = x.XOpenDisplay(None)
+        if not dpy:
+            return False
+        atom = x.XInternAtom(dpy, b"_KDE_NET_WM_BLUR_BEHIND_REGION", 0)
+        wid = int(widget.winId())
+        if on:
+            dpr = widget.devicePixelRatioF()
+            rects = rounded_region(int(widget.width() * dpr), int(widget.height() * dpr), int(round(radius * dpr)))
+            flat = [int(v) for rc in rects for v in rc]
+            data = (ctypes.c_long * max(1, len(flat)))(*flat) if flat else (ctypes.c_long * 1)(0)
+            x.XChangeProperty(dpy, wid, atom, 6, 32, 0, data, len(flat))      # leere Region = ganzes Fenster
+        else:
+            x.XDeleteProperty(dpy, wid, atom)
+        x.XFlush(dpy)
+        x.XCloseDisplay(dpy)
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def round_menu(menu):
     """Menüs mit runden Ecken wie bei Windows 11: Fenster durchsichtig, Hintergrund malt das Stylesheet."""
     if not menu.testAttribute(Qt.WA_TranslucentBackground):
@@ -3095,7 +3177,7 @@ class OptionsDialog(QDialog):
         self.win = win
         cfg = win.cfg
         self.setWindowTitle("Optionen")
-        self.setMinimumWidth(540)
+        self.setMinimumWidth(680)
         lay = QVBoxLayout(self)
         self.tabs = tabs = QTabWidget()
         lay.addWidget(tabs)
@@ -3128,6 +3210,19 @@ class OptionsDialog(QDialog):
         f.addRow("Akzentfarbe:", combo("accent", [(k, v[0]) for k, v in ACCENTS.items()]))
         f.addRow("Symbole:", combo("iconTheme", [("auto", "Automatisch (hell → Breeze)"), ("system", "Wie das System"),
                                                 ("breeze", "Breeze"), ("breeze-dark", "Breeze Dark")]))
+        f.addRow("", check("neoNavIcons", "Eigene Neo11-Navigationssymbole statt Symbolpaket"))
+        f.addRow("Transparenz:", check("glass", "Durchscheinende Fläche wie NeoNote (nach Neustart)"))
+        op_row = QHBoxLayout()
+        op = QSlider(Qt.Horizontal)
+        op.setRange(40, 100)
+        op.setValue(cfg["glassOpacity"])
+        op_label = QLabel(f"{cfg['glassOpacity']} %")
+        op.valueChanged.connect(lambda v: (op_label.setText(f"{v} %"), self.set("glassOpacity", v)))
+        op_row.addWidget(op, 1)
+        op_row.addWidget(op_label)
+        f.addRow("Deckkraft:", op_row)
+        f.addRow("", check("glassBlur", "Unschärfe dahinter (über XWayland, nach Neustart)"))
+        f.addRow("", check("glassMenus", "Kontextmenüs ebenfalls durchscheinend"))
         fs = QSpinBox()
         fs.setRange(8, 16)
         fs.setSuffix(" pt")
@@ -3284,18 +3379,18 @@ class OptionsDialog(QDialog):
         f.addRow("", check("pcFolders", "„Dieser PC“: persönliche Ordner über den Laufwerken anzeigen"))
         f.addRow("", check("infoTips", "Infotip beim Drüberfahren (Typ, Größe, Datum)"))
         f.addRow("", check("folderSizes", "Ordnergröße anzeigen (wird im Hintergrund berechnet, nicht auf Netzlaufwerken)"))
-        f.addRow("", check("searchSub", "Suche schließt Unterordner ein (Eingabe startet die Suche nach kurzer Pause)"))
-        f.addRow("", check("tabDragOut", "Tab aus der Leiste ziehen öffnet ihn in einem eigenen Fenster"))
+        f.addRow("", check("searchSub", "Suche schließt Unterordner ein"))
+        f.addRow("", check("tabDragOut", "Tab herausziehen öffnet ein eigenes Fenster"))
         f.addRow("Markieren:", check("checkBoxes", "Kontrollkästchen zum Markieren anzeigen"))
         f.addRow("Löschen:", check("confirmTrash", "Vor dem Verschieben in den Papierkorb nachfragen"))
         tabs.addTab(w, "Verhalten")
 
         # Kopieren
         w, f = page()
-        f.addRow("Fortschritt:", combo("copyDisplay", [("own", "Eigenes Fenster (Tempo, Restzeit, Warteschlange, Pause)"),
-                                                       ("system", "KDE-Systemanzeige (Benachrichtigung in der Taskleiste)")]))
-        f.addRow("", check("copyQueue", "Neue Aufträge in die Warteschlange stellen, statt sie abzulehnen"))
-        f.addRow("Prüfen:", check("copyVerify", "Nach dem Kopieren prüfen (Prüfsumme, frisch von der Platte gelesen)"))
+        f.addRow("Fortschritt:", combo("copyDisplay", [("own", "Eigenes Fenster (Tempo, Restzeit, Pause)"),
+                                                       ("system", "KDE-Systemanzeige (Benachrichtigung)")]))
+        f.addRow("", check("copyQueue", "Neue Aufträge in die Warteschlange stellen"))
+        f.addRow("Prüfen:", check("copyVerify", "Nach dem Kopieren prüfen (Prüfsumme von der Platte)"))
         note = QLabel("Die KDE-Systemanzeige nutzt kioclient. Prüfen, Pause und Warteschlange gibt es nur im eigenen Fenster.")
         note.setWordWrap(True)
         note.setObjectName("dim")
@@ -3408,6 +3503,9 @@ class Explorer(QMainWindow):
         self.base_icon_theme = QIcon.themeName()
         self.colors = DARK
         self.side_row = 30
+        self.glass = self.cfg["glass"]                    # Umschalten wirkt erst nach Neustart
+        if self.glass:
+            self.setAttribute(Qt.WA_TranslucentBackground, True)
         self.view_mode = "details"
         self.icon_size = 112
 
@@ -4171,6 +4269,16 @@ class Explorer(QMainWindow):
             c.update(accent=accent, accentStrong=on_light, sel=hex_rgba(accent, 0.15 if light else 0.24))
         row, self.side_row = ROW_HEIGHTS.get(cfg["density"], ROW_HEIGHTS["normal"])
         c.update(row=row, font=cfg["fontSize"], ctxw=cfg["ctxWidth"])
+        c.update(mainwin=c["window"], central=c["window"], statusbg=c["window"])
+        ICON_PREFS["neoNav"] = cfg["neoNavIcons"]
+        if self.glass:
+            # Eine durchgehende, durchscheinende Fläche: nur das Fenster malt, alles andere ist durchsichtig
+            a = max(0.3, min(1.0, cfg["glassOpacity"] / 100))
+            c.update(mainwin="transparent", central=hex_rgba(c["window"], a), statusbg="transparent",
+                     strip="transparent", side="transparent", base="transparent",
+                     bar="rgba(255,255,255,0.35)" if light else "rgba(255,255,255,0.045)")
+            if cfg["glassMenus"]:
+                c.update(menu=hex_rgba(c["menu"], min(1.0, a + 0.08)))
         app = QApplication.instance()
         app.setPalette(make_palette(c, light))
         app.setStyleSheet(STYLE % c)
@@ -5701,6 +5809,9 @@ class Explorer(QMainWindow):
         if t == QEvent.Polish and isinstance(obj, QMenu):
             round_menu(obj)
             return False
+        if t == QEvent.Show and isinstance(obj, QMenu) and self.glass and self.cfg["glassMenus"] and self.cfg["glassBlur"]:
+            QTimer.singleShot(0, lambda o=obj: set_kde_blur(o, True, 8))
+            return False
         if t == QEvent.Wheel and ev.modifiers() & Qt.ControlModifier and self.current != THIS_PC:
             if any(obj is v.viewport() for v in (getattr(self, "details", None), getattr(self, "icons", None)) if v is not None):
                 dy = ev.angleDelta().y()
@@ -5777,6 +5888,11 @@ class Explorer(QMainWindow):
                     return True
         return super().eventFilter(obj, ev)
 
+    def showEvent(self, e):
+        super().showEvent(e)
+        if self.glass and self.cfg["glassBlur"]:
+            QTimer.singleShot(0, lambda: set_kde_blur(self, True))
+
     def closeEvent(self, e):
         if self.engine.busy():
             r = QMessageBox.question(self, APP_NAME, "Es werden noch Dateien übertragen.\n\nAbbrechen und schließen?")
@@ -5795,9 +5911,21 @@ class Explorer(QMainWindow):
         super().closeEvent(e)
 
 
+def qcolor(v):
+    """QColor aus #rrggbb oder rgba(r,g,b,a) – QColor selbst versteht die CSS-Schreibweise nicht."""
+    if isinstance(v, str) and v.startswith("rgba("):
+        r, g, b, a = [x.strip() for x in v[5:-1].split(",")]
+        c = QColor(int(r), int(g), int(b))
+        c.setAlphaF(float(a))
+        return c
+    if v == "transparent":
+        return QColor(0, 0, 0, 0)
+    return QColor(v)
+
+
 def make_palette(c, light):
     p = QPalette()
-    col = QColor
+    col = qcolor
     p.setColor(QPalette.Window, col(c["window"]))
     p.setColor(QPalette.WindowText, col(c["text"]))
     p.setColor(QPalette.Base, col(c["base"]))
@@ -5880,6 +6008,14 @@ def register_file_manager():
 
 
 def main():
+    try:
+        cfg = Config()
+        if (cfg["glass"] and cfg["glassBlur"] and "QT_QPA_PLATFORM" not in os.environ
+                and os.environ.get("WAYLAND_DISPLAY") and os.environ.get("DISPLAY")
+                and ctypes.util.find_library("X11") and ctypes.util.find_library("xcb-cursor")):
+            os.environ["QT_QPA_PLATFORM"] = "xcb"   # Unschärfe gibt es für uns nur über XWayland
+    except Exception:  # noqa: BLE001
+        pass
     QApplication.setApplicationName(APP_ID)
     QApplication.setApplicationDisplayName(APP_NAME)
     QApplication.setDesktopFileName(APP_ID)
