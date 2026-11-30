@@ -26,7 +26,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComb
 
 APP_NAME = "Neo Explorer"
 APP_ID = "neoexplorer"
-VERSION = "1.2.12"
+VERSION = "1.2.13"
 
 LOCALE = QLocale(QLocale.German, QLocale.Germany)
 MIME_DB = QMimeDatabase()
@@ -739,6 +739,172 @@ class RubberBand(QObject):
         sm.select(sel, QItemSelectionModel.SelectionFlag.ClearAndSelect)
 
 
+# ── Archive ──────────────────────────────────────────────────────────────────
+
+ARCHIVE_SUFFIXES = (".zip", ".7z", ".rar", ".tar", ".tar.gz", ".tgz", ".tar.xz", ".txz", ".tar.bz2", ".tbz2",
+                    ".tar.zst", ".gz", ".xz", ".bz2", ".iso", ".cab", ".jar")
+HAS_7Z = shutil.which("7z") or shutil.which("7za") or shutil.which("7zz")
+HAS_RAR = shutil.which("rar")
+HAS_UNRAR = shutil.which("unrar")
+HAS_BSDTAR = shutil.which("bsdtar")
+
+
+def is_archive(path):
+    n = path.lower()
+    return os.path.isfile(path) and any(n.endswith(s) for s in ARCHIVE_SUFFIXES)
+
+
+def archive_stem(path):
+    name = os.path.basename(path)
+    low = name.lower()
+    for suf in sorted(ARCHIVE_SUFFIXES, key=len, reverse=True):
+        if low.endswith(suf):
+            return name[: -len(suf)] or name
+    return Path(name).stem
+
+
+def extract_archive(path, dest):
+    """Archiv nach dest entpacken – 7-Zip, unrar, bsdtar oder Python (ZIP/TAR)."""
+    import tarfile
+    import zipfile
+    os.makedirs(dest, exist_ok=True)
+    low = path.lower()
+    if low.endswith(".rar") and HAS_UNRAR and not HAS_7Z:
+        cmd = [HAS_UNRAR, "x", "-o+", path, dest + os.sep]
+    elif HAS_7Z:
+        cmd = [HAS_7Z, "x", "-y", f"-o{dest}", path]
+    elif HAS_BSDTAR:
+        cmd = [HAS_BSDTAR, "-xf", path, "-C", dest]
+    elif zipfile.is_zipfile(path):
+        with zipfile.ZipFile(path) as z:
+            z.extractall(dest)
+        return
+    elif tarfile.is_tarfile(path):
+        with tarfile.open(path) as t:
+            t.extractall(dest, filter="data")
+        return
+    else:
+        raise RuntimeError("Kein Programm zum Entpacken gefunden (7-Zip oder bsdtar installieren).")
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    if r.returncode != 0:
+        raise RuntimeError((r.stderr or r.stdout).strip()[-500:] or "Entpacken fehlgeschlagen")
+
+
+def create_archive(paths, target, fmt):
+    """paths in ein Archiv packen. fmt: zip, 7z, tar.gz, tar.xz, rar"""
+    import tarfile
+    import zipfile
+    base = os.path.dirname(paths[0])
+    names = [os.path.relpath(p, base) for p in paths]
+    if fmt == "zip" and not HAS_7Z:
+        with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as z:
+            for p, n in zip(paths, names):
+                if os.path.isdir(p):
+                    for root, _dirs, files in os.walk(p):
+                        for f in files:
+                            full = os.path.join(root, f)
+                            z.write(full, os.path.relpath(full, base))
+                else:
+                    z.write(p, n)
+        return
+    if fmt in ("tar.gz", "tar.xz"):
+        with tarfile.open(target, "w:" + fmt.split(".")[1]) as t:
+            for p, n in zip(paths, names):
+                t.add(p, arcname=n)
+        return
+    if fmt == "rar":
+        cmd = [HAS_RAR, "a", "-r", "-ep1", target, *paths]
+    else:
+        cmd = [HAS_7Z, "a", "-t" + fmt, target, *names]
+    r = subprocess.run(cmd, capture_output=True, text=True, cwd=base)
+    if r.returncode != 0:
+        raise RuntimeError((r.stderr or r.stdout).strip()[-500:] or "Packen fehlgeschlagen")
+
+
+class Task(QThread):
+    """Beliebige Python-Funktion im Hintergrund ausführen."""
+    done = Signal(object)   # None oder Fehlertext
+
+    def __init__(self, fn, parent=None):
+        super().__init__(parent)
+        self.fn = fn
+
+    def run(self):
+        try:
+            self.fn()
+            self.done.emit(None)
+        except Exception as e:  # noqa: BLE001
+            self.done.emit(str(e))
+
+
+# ── Papierkorb wiederherstellen (für Rückgängig) ─────────────────────────────
+
+def trash_dirs_for(path):
+    data = os.environ.get("XDG_DATA_HOME") or os.path.join(HOME, ".local/share")
+    dirs = [(os.path.join(data, "Trash"), None)]
+    try:
+        top = QStorageInfo(os.path.dirname(path) or "/").rootPath()
+    except Exception:  # noqa: BLE001
+        top = "/"
+    uid = os.getuid()
+    for d in (os.path.join(top, f".Trash-{uid}"), os.path.join(top, ".Trash", str(uid))):
+        if os.path.isdir(d):
+            dirs.append((d, top))
+    return dirs
+
+
+def restore_from_trash(orig):
+    """Zuletzt gelöschte Version von orig aus dem Papierkorb zurückholen. True bei Erfolg."""
+    from urllib.parse import unquote
+    best = None
+    for tdir, top in trash_dirs_for(orig):
+        info = os.path.join(tdir, "info")
+        if not os.path.isdir(info):
+            continue
+        for f in os.listdir(info):
+            if not f.endswith(".trashinfo"):
+                continue
+            fp = os.path.join(info, f)
+            try:
+                txt = open(fp, encoding="utf-8", errors="replace").read()
+            except OSError:
+                continue
+            m = re.search(r"^Path=(.*)$", txt, re.M)
+            d = re.search(r"^DeletionDate=(.*)$", txt, re.M)
+            if not m:
+                continue
+            p = unquote(m.group(1))
+            if top and not p.startswith("/"):
+                p = os.path.join(top, p)
+            if os.path.abspath(p) == os.path.abspath(orig):
+                date = d.group(1) if d else ""
+                if best is None or date > best[0]:
+                    best = (date, fp, os.path.join(tdir, "files", f[: -len(".trashinfo")]))
+    if not best or os.path.lexists(orig):
+        return False
+    shutil.move(best[2], orig)
+    try:
+        os.remove(best[1])
+    except OSError:
+        pass
+    return True
+
+
+def templates_dir():
+    try:
+        r = subprocess.run(["xdg-user-dir", "TEMPLATES"], capture_output=True, text=True, timeout=3)
+        d = r.stdout.strip()
+        if d and os.path.isdir(d) and os.path.abspath(d) != HOME:
+            return d
+    except (OSError, subprocess.SubprocessError):
+        pass
+    for name in ("Vorlagen", "Templates"):
+        d = os.path.join(HOME, name)
+        if os.path.isdir(d):
+            return d
+    return None
+
+
 class Runner(QThread):
     """Befehl im Hintergrund ausführen, ohne die Oberfläche zu blockieren."""
     done = Signal(int, str, str)
@@ -1144,6 +1310,7 @@ class FileWorker(QObject):
     def __init__(self, jobs, move):
         super().__init__()
         self.jobs, self.move, self.cancel = jobs, move, False
+        self.done_jobs = []
 
     def run(self):
         errors = []
@@ -1164,6 +1331,7 @@ class FileWorker(QObject):
                     shutil.copytree(src, dst, symlinks=True)
                 else:
                     shutil.copy2(src, dst, follow_symlinks=False)
+                self.done_jobs.append((src, dst))
             except Exception as e:  # noqa: BLE001 – Fehler sammeln und am Ende anzeigen
                 errors.append(f"{os.path.basename(src)}: {e}")
         self.progress.emit(total, total, "")
@@ -2090,6 +2258,7 @@ class Explorer(QMainWindow):
                 SPECIAL_DIRS[loc(loc_id)] = icon + "|folder"
         self.fs = QFileSystemModel()
         self.icon_provider = IconProvider()
+        self.undo_stack = []
         self.fs.setIconProvider(self.icon_provider)
         self.fs.setReadOnly(False)
         self.fs.setRootPath("")
@@ -2104,6 +2273,7 @@ class Explorer(QMainWindow):
         self.fs.rowsInserted.connect(lambda *_: self._tree_timer.start())
         self.fs.rowsRemoved.connect(lambda *_: self._tree_timer.start())
         self.fs.fileRenamed.connect(lambda *_: self._tree_timer.start())
+        self.fs.fileRenamed.connect(self._on_renamed)
 
         central = QWidget()
         central.setObjectName("central")
@@ -2254,8 +2424,7 @@ class Explorer(QMainWindow):
         lay.setContentsMargins(8, 4, 8, 6)
         lay.setSpacing(2)
         new_menu = QMenu(self)
-        self._act(new_menu, "folder-new", "Ordner", self.new_folder, shortcut="Ctrl+Shift+N")
-        self._act(new_menu, "text-plain|text-x-generic", "Textdokument", self.new_text_file)
+        new_menu.aboutToShow.connect(lambda m=new_menu: self.fill_new_menu(m))
         lay.addWidget(self._button("list-add", "Neu", "Neues Element erstellen", menu=new_menu, text_beside=True))
         lay.addWidget(self._sep())
         self.btn_cut = self._button("edit-cut", "Ausschneiden", "Ausschneiden (Strg+X)", self.cut)
@@ -2296,6 +2465,8 @@ class Explorer(QMainWindow):
         lay.addWidget(self._sep())
 
         more = QMenu(self)
+        self.act_undo = self._act(more, "edit-undo", "Rückgängig", self.undo, shortcut="Ctrl+Z")
+        more.addSeparator()
         self._act(more, "edit-select-all", "Alles auswählen", self.select_all, shortcut="Ctrl+A")
         self._act(more, "edit-select-none", "Auswahl aufheben", self.select_none)
         self._act(more, "edit-select-invert|edit-select", "Auswahl umkehren", self.invert_selection)
@@ -2755,6 +2926,7 @@ class Explorer(QMainWindow):
         sc("Ctrl+X", self.cut)
         sc("Ctrl+V", self.paste)
         sc("F2", self.rename)
+        sc("Ctrl+Z", self.undo)
         sc("Delete", self.trash)
         sc("Shift+Delete", self.delete_permanently)
         sc("Ctrl+A", self.select_all)
@@ -3327,6 +3499,16 @@ class Explorer(QMainWindow):
             b.setEnabled(sel)
         md = QGuiApplication.clipboard().mimeData()
         self.btn_paste.setEnabled(bool(md and md.hasUrls()) and writable)
+        if hasattr(self, "act_undo"):
+            st = getattr(self, "undo_stack", [])
+            self.act_undo.setEnabled(bool(st))
+            if st:
+                kind, items = st[-1]
+                what = {"move": "Verschieben", "copy": "Kopieren", "rename": "Umbenennen", "new": "Erstellen",
+                        "trash": "Löschen"}.get(kind, "")
+                self.act_undo.setText(f"Rückgängig: {what}" + (f" ({len(items)} Elemente)" if len(items) > 1 else ""))
+            else:
+                self.act_undo.setText("Rückgängig")
 
     def update_preview(self, *_):
         if not hasattr(self, "preview") or not self.cfg["previewPane"] or self.current == THIS_PC:
@@ -3524,6 +3706,9 @@ class Explorer(QMainWindow):
             self.progress.setLabelText(f"{done + 1} von {total}: {name}")
 
     def _job_finished(self, errors):
+        w = getattr(self, "worker", None)
+        if w is not None and w.done_jobs:
+            self.push_undo(("move" if w.move else "copy", list(w.done_jobs)))
         QTimer.singleShot(200, self.refresh_tree)
         self.thread.quit()
         self.thread.wait()
@@ -3572,6 +3757,7 @@ class Explorer(QMainWindow):
         except OSError as e:
             QMessageBox.warning(self, APP_NAME, f"Ordner konnte nicht erstellt werden:\n{e}")
             return
+        self.push_undo(("new", [path]))
         self._edit_new(path)
 
     def new_text_file(self):
@@ -3583,12 +3769,182 @@ class Explorer(QMainWindow):
         except OSError as e:
             QMessageBox.warning(self, APP_NAME, f"Datei konnte nicht erstellt werden:\n{e}")
             return
+        self.push_undo(("new", [path]))
         self._edit_new(path)
+
+    def new_from_template(self, tpl):
+        if self.current == THIS_PC:
+            return
+        name = os.path.basename(tpl)
+        if name.endswith(".desktop"):
+            name = name[:-8]
+        path = unique_path(self.current, name)
+        try:
+            if os.path.isdir(tpl):
+                shutil.copytree(tpl, path)
+            else:
+                shutil.copy2(tpl, path)
+        except OSError as e:
+            QMessageBox.warning(self, APP_NAME, f"Element konnte nicht erstellt werden:\n{e}")
+            return
+        self.push_undo(("new", [path]))
+        self._edit_new(path)
+
+    def fill_new_menu(self, menu):
+        """Inhalt von „Neu“: Ordner, Textdokument, Vorlagen aus ~/Vorlagen, Verknüpfung."""
+        menu.clear()
+        menu.addAction(theme_icon("folder-new"), "Ordner", self.new_folder)
+        menu.addAction(theme_icon("text-plain", "text-x-generic"), "Textdokument", self.new_text_file)
+        tdir = templates_dir()
+        tpls = []
+        if tdir:
+            try:
+                tpls = sorted((e for e in os.scandir(tdir) if not e.name.startswith(".")), key=lambda e: e.name.casefold())
+            except OSError:
+                tpls = []
+        if tpls:
+            menu.addSeparator()
+            for e in tpls[:40]:
+                label = e.name[:-8] if e.name.endswith(".desktop") else Path(e.name).stem or e.name
+                menu.addAction(self.icon_provider.icon(QFileInfo(e.path)), label,
+                               lambda t=e.path: self.new_from_template(t))
+        menu.addSeparator()
+        menu.addAction(theme_icon("insert-link", "emblem-symbolic-link"), "Verknüpfung …", self.new_link_dialog)
+        if tdir:
+            menu.addAction(theme_icon("folder-templates", "folder"), "Vorlagen-Ordner öffnen",
+                           lambda: self.navigate(tdir))
+
+    def create_links(self, paths):
+        made = []
+        for p in paths:
+            name = os.path.basename(p.rstrip("/"))
+            link = unique_path(os.path.dirname(p), f"{name} - Verknüpfung")
+            try:
+                os.symlink(p, link)
+                made.append(link)
+            except OSError as e:
+                QMessageBox.warning(self, APP_NAME, f"Verknüpfung konnte nicht erstellt werden:\n{e}")
+        if made:
+            self.push_undo(("new", made))
+            self.reveal_file(made[0])
+
+    def new_link_dialog(self):
+        from PySide6.QtWidgets import QFileDialog
+        if self.current == THIS_PC:
+            return
+        target = QFileDialog.getExistingDirectory(self, "Ziel der Verknüpfung wählen", HOME) or ""
+        if not target:
+            return
+        link = unique_path(self.current, f"{os.path.basename(target.rstrip('/')) or target} - Verknüpfung")
+        try:
+            os.symlink(target, link)
+        except OSError as e:
+            QMessageBox.warning(self, APP_NAME, f"Verknüpfung konnte nicht erstellt werden:\n{e}")
+            return
+        self.push_undo(("new", [link]))
+        self.reveal_file(link)
+
+    # ── Archive ──
+    def _run_task(self, fn, title, reveal=None):
+        prog = QProgressDialog(title, None, 0, 0, self)
+        prog.setWindowTitle(APP_NAME)
+        prog.setMinimumDuration(300)
+        prog.setWindowModality(Qt.NonModal)
+        task = Task(fn, self)
+        self._tasks = getattr(self, "_tasks", [])
+        self._tasks.append(task)
+
+        def finished(err):
+            prog.close()
+            self._tasks.remove(task)
+            self.refresh_tree()
+            if err:
+                QMessageBox.warning(self, APP_NAME, f"{title} fehlgeschlagen:\n\n{err}")
+            elif reveal:
+                self.push_undo(("new", [reveal]))
+                QTimer.singleShot(150, lambda: self.reveal_file(reveal))
+        task.done.connect(finished)
+        task.start()
+
+    def extract_here(self, paths, own_folder=True):
+        for p in paths:
+            folder = os.path.dirname(p)
+            if own_folder:
+                dest = unique_path(folder, archive_stem(p))
+                self._run_task(lambda p=p, d=dest: extract_archive(p, d), f"„{os.path.basename(p)}“ wird entpackt …", dest)
+            else:
+                self._run_task(lambda p=p, d=folder: extract_archive(p, d), f"„{os.path.basename(p)}“ wird entpackt …")
+
+    def compress(self, paths, fmt):
+        folder = os.path.dirname(paths[0])
+        base = Path(paths[0]).stem if len(paths) == 1 and not os.path.isdir(paths[0]) else \
+            (os.path.basename(paths[0].rstrip("/")) if len(paths) == 1 else os.path.basename(folder) or "Archiv")
+        target = unique_path(folder, f"{base}.{fmt}")
+        self._run_task(lambda: create_archive(paths, target, fmt), f"„{os.path.basename(target)}“ wird erstellt …", target)
+
+    def archive_menu(self, menu, sel):
+        if sel and all(is_archive(p) for p in sel):
+            menu.addAction(theme_icon("archive-extract", "extract-archive"), "Alles extrahieren …",
+                           lambda: self.extract_here(sel, True))
+            menu.addAction(theme_icon("archive-extract", "extract-archive"), "Hier entpacken",
+                           lambda: self.extract_here(sel, False))
+        if sel:
+            sub = menu.addMenu(theme_icon("archive-insert", "package-x-generic"), "Komprimieren in")
+            sub.addAction("ZIP-Datei", lambda: self.compress(sel, "zip"))
+            if HAS_7Z:
+                sub.addAction("7z-Archiv", lambda: self.compress(sel, "7z"))
+            sub.addAction("TAR.GZ-Archiv", lambda: self.compress(sel, "tar.gz"))
+            sub.addAction("TAR.XZ-Archiv", lambda: self.compress(sel, "tar.xz"))
+            if HAS_RAR:
+                sub.addAction("RAR-Archiv", lambda: self.compress(sel, "rar"))
+
+    # ── Bilder ──
+    def rotate_images(self, paths, angle):
+        from PySide6.QtGui import QTransform
+        errors = []
+        for p in paths:
+            low = p.lower()
+            lossless = shutil.which("exiftran") if low.endswith((".jpg", ".jpeg")) else None
+            try:
+                if lossless:
+                    r = subprocess.run([lossless, "-i", "-9" if angle == 90 else "-2", p], capture_output=True, text=True)
+                    if r.returncode != 0:
+                        raise OSError(r.stderr.strip())
+                else:
+                    img = QImage(p)
+                    if img.isNull():
+                        raise OSError("Bild konnte nicht gelesen werden")
+                    out = img.transformed(QTransform().rotate(angle), Qt.SmoothTransformation)
+                    if not out.save(p, None, 95):
+                        raise OSError("Bild konnte nicht gespeichert werden")
+            except OSError as e:
+                errors.append(f"{os.path.basename(p)}: {e}")
+        self.thumbs.clear()
+        self.proxy.invalidate()
+        if errors:
+            QMessageBox.warning(self, APP_NAME, "\n".join(errors))
+
+    def set_wallpaper(self, path):
+        tool = shutil.which("plasma-apply-wallpaperimage")
+        if not tool or not run_detached([tool, path]):
+            QMessageBox.warning(self, APP_NAME, "plasma-apply-wallpaperimage wurde nicht gefunden.")
+
+    def image_menu(self, menu, sel):
+        imgs = [p for p in sel if Path(p).suffix[1:].lower() in IMAGE_SUFFIXES]
+        if not imgs or len(imgs) != len(sel):
+            return
+        menu.addAction(theme_icon("object-rotate-right"), "Nach rechts drehen", lambda: self.rotate_images(imgs, 90))
+        menu.addAction(theme_icon("object-rotate-left"), "Nach links drehen", lambda: self.rotate_images(imgs, -90))
+        if len(imgs) == 1:
+            menu.addAction(theme_icon("preferences-desktop-wallpaper", "image-x-generic"), "Als Hintergrundbild festlegen",
+                           lambda: self.set_wallpaper(imgs[0]))
 
     def rename(self):
         if self.search.hasFocus() or self.crumb.edit.hasFocus():
             return
         sel = self.selected_paths()
+        if len(sel) > 1:
+            return self.rename_many(sel)
         if len(sel) != 1:
             return
         idx = self.proxy.mapFromSource(self.fs.index(sel[0]))
@@ -3596,7 +3952,82 @@ class Explorer(QMainWindow):
         v.setCurrentIndex(idx)
         v.edit(idx)
 
-    def trash(self, paths=None):
+    def rename_many(self, paths):
+        """Mehrere Elemente auf einmal umbenennen: „Name (1).ext“, „Name (2).ext“ … wie Windows."""
+        from PySide6.QtWidgets import QInputDialog
+        first = Path(paths[0])
+        stem = first.name if os.path.isdir(paths[0]) else first.stem
+        name, ok = QInputDialog.getText(self, "Mehrere Elemente umbenennen",
+                                        f"Neuer Name für {len(paths)} Elemente (es wird „(1)“, „(2)“ … angehängt):",
+                                        text=stem)
+        name = name.strip().replace("/", "_") if ok else ""
+        if not name:
+            return
+        done, errors = [], []
+        for i, p in enumerate(sorted(paths, key=lambda x: os.path.basename(x).casefold()), 1):
+            ext = "" if os.path.isdir(p) else Path(p).suffix
+            new = unique_path(os.path.dirname(p), f"{name} ({i}){ext}")
+            try:
+                os.rename(p, new)
+                done.append((p, new))
+            except OSError as e:
+                errors.append(f"{os.path.basename(p)}: {e}")
+        if done:
+            self.push_undo(("rename", done))
+        if errors:
+            QMessageBox.warning(self, APP_NAME, "\n".join(errors))
+
+    # ── Rückgängig (Strg+Z) ──
+    def push_undo(self, entry):
+        if getattr(self, "_undoing", False):
+            return
+        self.undo_stack.append(entry)
+        del self.undo_stack[:-50]
+        self.update_actions()
+
+    def _on_renamed(self, folder, old, new):
+        if getattr(self, "_undoing", False) or old == new:
+            return
+        self.push_undo(("rename", [(os.path.join(folder, old), os.path.join(folder, new))]))
+
+    def undo(self):
+        if self.search.hasFocus() or self.crumb.edit.hasFocus():
+            return
+        if not self.undo_stack:
+            return
+        kind, items = self.undo_stack.pop()
+        errors = []
+        self._undoing = True
+        try:
+            if kind in ("move", "rename"):
+                for src, dst in reversed(items):
+                    try:
+                        if os.path.lexists(src):
+                            raise OSError("Am ursprünglichen Ort existiert bereits ein Element")
+                        shutil.move(dst, src)
+                    except OSError as e:
+                        errors.append(f"{os.path.basename(dst)}: {e}")
+            elif kind in ("copy", "new"):
+                paths = [d for _s, d in items] if kind == "copy" else items
+                paths = [p for p in paths if os.path.lexists(p)]
+                if paths:
+                    self.trash(paths, record=False)
+            elif kind == "trash":
+                for orig in items:
+                    try:
+                        if not restore_from_trash(orig):
+                            errors.append(f"{os.path.basename(orig)}: im Papierkorb nicht gefunden")
+                    except OSError as e:
+                        errors.append(f"{os.path.basename(orig)}: {e}")
+        finally:
+            self._undoing = False
+        self.refresh_tree()
+        self.update_actions()
+        self.update_status()
+        if errors:
+            QMessageBox.warning(self, APP_NAME, "Rückgängig nicht vollständig möglich:\n\n" + "\n".join(errors[:15]))
+
+    def trash(self, paths=None, record=True):
         if self.search.hasFocus() or self.crumb.edit.hasFocus():
             return
         paths = paths if isinstance(paths, list) else self.selected_paths()
@@ -3618,6 +4049,8 @@ class Explorer(QMainWindow):
             except FileNotFoundError:
                 continue
             if r.returncode == 0:
+                if record:
+                    self.push_undo(("trash", [os.path.abspath(p) for p in paths]))
                 self.update_status()
                 return
             QMessageBox.warning(self, APP_NAME, f"In den Papierkorb verschieben fehlgeschlagen:\n{(r.stderr or r.stdout).strip()}")
@@ -3704,6 +4137,8 @@ class Explorer(QMainWindow):
                 ow.addSeparator()
                 ow.addAction(theme_icon("document-open"), "Standardprogramm", lambda: self.open_with(first))
             add_extra_actions(self, m, sel)
+            self.image_menu(m, sel)
+            self.archive_menu(m, sel)
             if len(sel) == 1 and os.path.isdir(first):
                 m.addAction(theme_icon("tab-new"), "In neuem Tab öffnen", lambda: self.add_tab(first))
                 m.addAction(theme_icon("window-new"), "In neuem Fenster öffnen", lambda: self.new_window(first))
@@ -3721,15 +4156,15 @@ class Explorer(QMainWindow):
                 m.addAction(theme_icon("edit-copy-path", "edit-copy"), "Als Pfad kopieren",
                             lambda: QGuiApplication.clipboard().setText(remote_url(first) or first))
             m.addSeparator()
-            m.addAction(theme_icon("edit-rename", "document-edit"), "Umbenennen", self.rename).setEnabled(len(sel) == 1)
+            m.addAction(theme_icon("insert-link", "emblem-symbolic-link"), "Verknüpfung erstellen", lambda: self.create_links(sel))
+            m.addAction(theme_icon("edit-rename", "document-edit"), "Umbenennen", self.rename)
             m.addAction(theme_icon("edit-delete"), "Löschen", self.trash)
             m.addSeparator()
             m.addAction(theme_icon("document-properties"), "Eigenschaften", self.properties)
         else:
             view.clearSelection()
             new = m.addMenu(theme_icon("list-add"), "Neu")
-            new.addAction(theme_icon("folder-new"), "Ordner", self.new_folder)
-            new.addAction(theme_icon("text-plain", "text-x-generic"), "Textdokument", self.new_text_file)
+            self.fill_new_menu(new)
             m.addSeparator()
             p = m.addAction(theme_icon("edit-paste"), "Einfügen", self.paste)
             md = QGuiApplication.clipboard().mimeData()
@@ -3785,7 +4220,7 @@ class Explorer(QMainWindow):
             one = len(sel) == 1
             self._ctx_button_row(m, [("edit-cut", "Ausschneiden (Strg+X)", self.cut, True),
                                      ("edit-copy", "Kopieren (Strg+C)", self.copy, True),
-                                     ("edit-rename|document-edit", "Umbenennen (F2)", self.rename, one),
+                                     ("edit-rename|document-edit", "Umbenennen (F2)", self.rename, True),
                                      ("edit-delete", "Löschen (Entf)", self.trash, True)])
             a = m.addAction(theme_icon("document-open"), "Öffnen", self.open_selected)
             f = a.font()
@@ -3801,6 +4236,8 @@ class Explorer(QMainWindow):
             for e in custom_actions_for(self.cfg, sel):
                 m.addAction(theme_icon(e.get("icon", ""), program_of(e["cmd"]), "application-x-executable"), e["name"],
                             lambda c=e["cmd"], p=list(sel): run_exec(c, p))
+            self.image_menu(m, sel)
+            self.archive_menu(m, sel)
             if one and os.path.isdir(first):
                 if "newtab" in items:
                     m.addAction(theme_icon("tab-new"), "In neuem Tab öffnen", lambda: self.add_tab(first))
@@ -3821,8 +4258,7 @@ class Explorer(QMainWindow):
             view.clearSelection()
             self._ctx_button_row(m, [("edit-paste", "Einfügen (Strg+V)", self.paste, can_paste)])
             new = m.addMenu(theme_icon("list-add"), "Neu")
-            new.addAction(theme_icon("folder-new"), "Ordner", self.new_folder)
-            new.addAction(theme_icon("text-plain", "text-x-generic"), "Textdokument", self.new_text_file)
+            self.fill_new_menu(new)
             view_m = m.addMenu(theme_icon("view-list-icons"), "Anzeigen")
             for a in self.view_actions.values():
                 view_m.addAction(a)

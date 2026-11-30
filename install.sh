@@ -3,7 +3,7 @@
 # Optional: ./install.sh --standard  → Neo Explorer als Standard-Dateimanager festlegen
 set -e
 cd "$(dirname "$0")"
-sudo pacman -S --needed --noconfirm kio-fuse kde-cli-tools ffmpegthumbnailer poppler 2>/dev/null || true
+sudo pacman -S --needed --noconfirm kio-fuse kde-cli-tools ffmpegthumbnailer poppler 7zip 2>/dev/null || true
 makepkg -si --noconfirm -f
 rm -rf pkg src neo-explorer-*.pkg.tar.*
 FM1="${XDG_DATA_HOME:-$HOME/.local/share}/dbus-1/services/org.freedesktop.FileManager1.service"
