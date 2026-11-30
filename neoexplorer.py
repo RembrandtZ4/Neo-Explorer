@@ -26,7 +26,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComb
 
 APP_NAME = "Neo Explorer"
 APP_ID = "neoexplorer"
-VERSION = "1.2.9"
+VERSION = "1.2.10"
 
 LOCALE = QLocale(QLocale.German, QLocale.Germany)
 MIME_DB = QMimeDatabase()
@@ -2978,6 +2978,21 @@ class Explorer(QMainWindow):
             QMessageBox.warning(self, APP_NAME, "Einige Elemente konnten nicht übertragen werden:\n\n" + "\n".join(errors[:15]))
         self.update_status()
 
+    def reveal_file(self, path):
+        """Datei im aktuellen Ordner markieren und hinscrollen (z. B. „In Ordner anzeigen“ aus dem Browser)."""
+        def go():
+            idx = self.proxy.mapFromSource(self.fs.index(path))
+            if idx.isValid():
+                v = self.view()
+                v.setCurrentIndex(idx)
+                v.scrollTo(idx)
+                v.setFocus()
+            elif go.tries < 60:                  # Ordner wird noch eingelesen
+                go.tries += 1
+                QTimer.singleShot(50, go)
+        go.tries = 0
+        QTimer.singleShot(50, go)
+
     # ── Anlegen, Umbenennen, Löschen ──
     def _edit_new(self, path):
         def start():
@@ -3389,13 +3404,86 @@ def make_palette(c, light):
     return p
 
 
+def _local(uri):
+    return QUrl(uri).toLocalFile() if uri.startswith("file://") else os.path.expanduser(uri)
+
+
+WINDOWS = []                                     # zusätzlich geöffnete Fenster (über D-Bus)
+
+
+def open_window(folder=None, select=None):
+    w = Explorer(folder)
+    WINDOWS.append(w)
+    w.destroyed.connect(lambda *_: WINDOWS.remove(w) if w in WINDOWS else None)
+    w.show()
+    w.raise_()
+    w.activateWindow()
+    if select:
+        w.reveal_file(select)
+    return w
+
+
+def register_file_manager():
+    """Die Schnittstelle org.freedesktop.FileManager1 anbieten. Darüber öffnen Browser („In Ordner anzeigen“),
+    Plasma und andere Programme den Dateimanager – sonst startet dafür immer Dolphin."""
+    try:
+        from PySide6.QtCore import ClassInfo, Slot
+        from PySide6.QtDBus import QDBusAbstractAdaptor, QDBusConnection
+    except Exception:
+        return False
+
+    @ClassInfo({"D-Bus Interface": "org.freedesktop.FileManager1"})
+    class FileManager1(QDBusAbstractAdaptor):
+        @Slot("QStringList", str)
+        def ShowFolders(self, uris, _startup_id):
+            for u in uris:
+                p = _local(u)
+                if os.path.isdir(p):
+                    open_window(os.path.abspath(p))
+
+        @Slot("QStringList", str)
+        def ShowItems(self, uris, _startup_id):
+            done = set()
+            for u in uris:
+                p = os.path.abspath(_local(u))
+                parent = os.path.dirname(p)
+                if parent in done or not os.path.isdir(parent):
+                    continue
+                done.add(parent)
+                open_window(parent, p)
+
+        @Slot("QStringList", str)
+        def ShowItemProperties(self, uris, startup_id):
+            self.ShowItems(uris, startup_id)
+
+    bus = QDBusConnection.sessionBus()
+    if not bus.isConnected():
+        return False
+    holder = QObject(QApplication.instance())
+    holder._fm1 = FileManager1(holder)
+    if not bus.registerObject("/org/freedesktop/FileManager1", holder):
+        return False
+    return bus.registerService("org.freedesktop.FileManager1")
+
+
 def main():
     QApplication.setApplicationName(APP_ID)
     QApplication.setApplicationDisplayName(APP_NAME)
     QApplication.setDesktopFileName(APP_ID)
     app = QApplication(sys.argv)
     app.setStyle("Fusion")
-    start, net = None, None
+    start, net, select = None, None, None
+    fm1 = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share") / "dbus-1/services/org.freedesktop.FileManager1.service"
+    try:
+        wanted = "neoexplorer" in fm1.read_text()       # nur, wenn Neo Explorer Standard-Dateimanager ist
+    except OSError:
+        wanted = False
+    served = register_file_manager() if wanted or "--dbus" in sys.argv[1:] else False
+    if "--dbus" in sys.argv[1:]:                 # von D-Bus gestartet: Fenster öffnet erst der Aufruf
+        if not served:
+            sys.exit(1)
+        QTimer.singleShot(15000, lambda: None if WINDOWS else app.quit())
+        sys.exit(app.exec())
     for arg in sys.argv[1:]:
         if arg.startswith("-"):
             continue
@@ -3407,12 +3495,15 @@ def main():
             break
         p = QUrl(arg).toLocalFile() if arg.startswith("file://") else os.path.expanduser(arg)
         if os.path.isfile(p):
+            select = os.path.abspath(p)
             p = os.path.dirname(p)
         if os.path.isdir(p):
             start = os.path.abspath(p)
             break
     w = Explorer(start)
     w.show()
+    if select:
+        w.reveal_file(select)
     if net:
         w.connect_network(net)
     sys.exit(app.exec())

@@ -52,6 +52,8 @@ cd Neo-Explorer
 ./install.sh              # or: ./install.sh --standard  (make it the default file manager)
 ```
 
+With `--standard`, Neo Explorer also handles "Show in folder" from browsers and other apps (D-Bus `org.freedesktop.FileManager1`) and selects the file. Back to Dolphin: `./install.sh --dolphin`
+
 Remove: `sudo pacman -R neo-explorer`
 
 ---
@@ -96,6 +98,8 @@ git clone https://github.com/RembrandtZ4/Neo-Explorer.git
 cd Neo-Explorer
 ./install.sh              # oder: ./install.sh --standard  (als Standard-Dateimanager)
 ```
+
+Mit `--standard` übernimmt Neo Explorer auch „In Ordner anzeigen“ aus Browsern und anderen Programmen (D-Bus `org.freedesktop.FileManager1`) und markiert die Datei. Zurück zu Dolphin: `./install.sh --dolphin`
 
 Entfernen: `sudo pacman -R neo-explorer`
 
