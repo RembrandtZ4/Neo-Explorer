@@ -32,7 +32,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComb
 
 APP_NAME = "Neo Explorer"
 APP_ID = "neoexplorer"
-VERSION = "1.2.21"
+VERSION = "1.2.22"
 
 LOCALE = QLocale(QLocale.German, QLocale.Germany)
 MIME_DB = QMimeDatabase()
@@ -385,7 +385,101 @@ def neo_nav_default():
 DEFAULTS["neoNavIcons"] = neo_nav_default()
 
 
+class ThemeFiles:
+    """Symbole direkt aus den Dateien eines Symbolpakets laden.
+
+    Unter KDE holt QIcon.fromTheme() die Symbole über KIconLoader immer aus dem *System*-Symbolpaket –
+    QIcon.setThemeName() wirkt dort nicht. Für ein eigenes Paket (z. B. Win11) suchen wir die Dateien selbst."""
+
+    def __init__(self):
+        self.theme = None
+        self.files = {}          # Name → [(Größe, Pfad)]
+        self.cache = {}
+
+    def set_theme(self, theme):
+        if theme == self.theme:
+            return
+        self.theme, self.files, self.cache = theme, {}, {}
+        if theme:
+            self._load(theme)
+
+    @staticmethod
+    def _bases(theme):
+        paths = [str(Path.home() / ".local/share/icons"), str(Path.home() / ".icons")] + QIcon.themeSearchPaths() + \
+            ["/usr/share/icons", "/usr/local/share/icons"]
+        out = []
+        for p in paths:
+            d = os.path.join(p, theme)
+            if os.path.isdir(d) and os.path.realpath(d) not in [os.path.realpath(x) for x in out]:
+                out.append(d)
+        return out
+
+    def _load(self, theme, seen=None):
+        seen = seen if seen is not None else set()
+        if theme in seen or theme in ("hicolor", "") or len(seen) > 6:
+            return
+        seen.add(theme)
+        bases = self._bases(theme)
+        inherits = []
+        for base in bases:
+            idx = os.path.join(base, "index.theme")
+            if not inherits and os.path.isfile(idx):
+                try:
+                    for line in open(idx, errors="replace"):
+                        if line.strip().lower().startswith("inherits="):
+                            inherits = [t.strip() for t in line.split("=", 1)[1].split(",") if t.strip()]
+                            break
+                except OSError:
+                    pass
+            for root, dirs, files in os.walk(base, followlinks=True):
+                dirs[:] = [d for d in dirs if "@" not in d]
+                size = 0
+                for part in os.path.relpath(root, base).split(os.sep):
+                    m = re.match(r"^(\d+)(x\d+)?$", part)
+                    if m:
+                        size = int(m.group(1))
+                    elif part == "scalable":
+                        size = 512
+                for f in files:
+                    if f.endswith((".svg", ".png", ".svgz")):
+                        name = f.rsplit(".", 1)[0]
+                        lst = self.files.setdefault(name, [])
+                        if not lst or lst[0][2] == theme:          # zuerst gefundenes Paket gewinnt
+                            lst.append((size, os.path.join(root, f), theme))
+        for t in inherits:
+            self._load(t, seen)
+
+    def icon(self, name):
+        if not self.theme:
+            return None
+        ic = self.cache.get(name)
+        if ic is not None:
+            return ic
+        entries = self.files.get(name)
+        if not entries:
+            self.cache[name] = QIcon()
+            return self.cache[name]
+        ic = QIcon()
+        for size, path, _t in sorted(entries):
+            if size:
+                ic.addFile(path, QSize(size, size))
+            else:
+                ic.addFile(path)
+        self.cache[name] = ic
+        return ic
+
+
+THEME_FILES = ThemeFiles()
+
+
 def theme_icon(*names):
+    for n in names:
+        if n and n.startswith("neo11-nav") and not ICON_PREFS["neoNav"]:
+            continue
+        if n and THEME_FILES.theme:
+            ic = THEME_FILES.icon(n)
+            if ic is not None and not ic.isNull():
+                return ic
     for n in names:
         if n and n.startswith("neo11-nav") and not ICON_PREFS["neoNav"]:
             continue
@@ -4415,6 +4509,7 @@ class Explorer(QMainWindow):
         if wanted and wanted != QIcon.themeName():
             print(f"neoexplorer: Symbolpaket {wanted} (vorher {QIcon.themeName()})", file=sys.stderr)
             QIcon.setThemeName(wanted)
+            THEME_FILES.set_theme(wanted if wanted != self.base_icon_theme else None)
             self.icon_provider.cache.clear()
             self.fs.setIconProvider(self.icon_provider)
             for obj, names in self._iconed:
