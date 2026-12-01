@@ -32,7 +32,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComb
 
 APP_NAME = "Neo Explorer"
 APP_ID = "neoexplorer"
-VERSION = "1.2.19"
+VERSION = "1.2.20"
 
 LOCALE = QLocale(QLocale.German, QLocale.Germany)
 MIME_DB = QMimeDatabase()
@@ -4339,7 +4339,11 @@ class Explorer(QMainWindow):
             a = max(0.3, min(1.0, cfg["glassOpacity"] / 100))
             c.update(mainwin="transparent", central=hex_rgba(c["window"], a), statusbg="transparent",
                      strip="transparent", side="transparent", base="transparent", bar="transparent",
-                     tabsel="rgba(0,0,0,0.06)" if light else "rgba(255,255,255,0.07)")
+                     tabsel="rgba(0,0,0,0.06)" if light else "rgba(255,255,255,0.07)",
+                     # Adress- und Suchfeld: leicht aufgehellt, aber durchscheinend auf derselben Fläche
+                     field="rgba(255,255,255,0.45)" if light else "rgba(255,255,255,0.06)",
+                     fieldFocus="rgba(255,255,255,0.65)" if light else "rgba(255,255,255,0.10)",
+                     fieldBorder="rgba(0,0,0,0.10)" if light else "rgba(255,255,255,0.08)")
             if cfg["glassMenus"]:
                 c.update(menu=hex_rgba(c["menu"], min(1.0, a + 0.08)))
         app = QApplication.instance()
