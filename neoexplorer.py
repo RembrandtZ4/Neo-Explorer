@@ -32,7 +32,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComb
 
 APP_NAME = "Neo Explorer"
 APP_ID = "neoexplorer"
-VERSION = "1.2.22"
+VERSION = "1.2.23"
 
 LOCALE = QLocale(QLocale.German, QLocale.Germany)
 MIME_DB = QMimeDatabase()
@@ -110,6 +110,7 @@ DEFAULTS = {
     "theme": "dark",            # dark | light | system
     "listsLight": False,        # bei dunklem Design: Seitenleiste, Dateiliste und Vorschau hell
     "ownTitlebar": True,        # Tabs in der Titelleiste wie Windows 11 (eigene Fensterknöpfe, nach Neustart)
+    "dividers": True,           # Linien unter der Befehlsleiste und zwischen Navigation und Liste
     "glass": False,             # durchgehende, durchscheinende Fläche (wie NeoNote) – wirkt nach Neustart
     "glassOpacity": 80,         # Deckkraft in Prozent
     "glassBlur": True,          # Unschärfe dahinter (KWin; startet dafür über XWayland)
@@ -196,7 +197,7 @@ QWidget#central { background: %(central)s; color: %(text)s; border: %(cborder)s;
 QWidget { color: %(text)s; font-size: %(font)spt; }
 QWidget#tabstrip { background: %(strip)s; }
 QWidget#topbar, QWidget#commandbar { background: %(bar)s; }
-QWidget#commandbar { border-bottom: 1px solid %(border)s; }
+QWidget#commandbar { border-bottom: 1px solid %(divider)s; }
 QTabBar#tabs { background: transparent; }
 QTabBar#tabs::tab { background: transparent; color: %(textDim)s; padding: 7px 6px 7px 12px; margin: 6px 1px 0 1px;
     min-width: 130px; max-width: 230px; border-top-left-radius: 8px; border-top-right-radius: 8px; }
@@ -239,7 +240,7 @@ QHeaderView { background: %(base)s; }
 QHeaderView::section { background: %(base)s; color: %(textDim)s; border: none; border-right: 1px solid %(border)s; padding: 5px 8px; }
 QHeaderView::section:hover { background: %(hover)s; }
 QSplitter::handle:horizontal { background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 transparent, stop:0.39 transparent,
-    stop:0.4 %(border)s, stop:0.6 %(border)s, stop:0.61 transparent, stop:1 transparent); }
+    stop:0.4 %(divider)s, stop:0.6 %(divider)s, stop:0.61 transparent, stop:1 transparent); }
 QSplitter::handle:horizontal:hover { background: %(accent)s; }
 QListWidget#drives, QListWidget#pcfolders { background: %(base)s; border: none; outline: 0; }
 QListWidget#pcfolders::item { border-radius: 6px; padding: 4px; }
@@ -3348,6 +3349,7 @@ class OptionsDialog(QDialog):
         info.setObjectName("dim")
         f.addRow("", info)
         f.addRow("", check("neoNavIcons", "Eigene Neo11-Navigationssymbole statt Symbolpaket"))
+        f.addRow("Trennlinien:", check("dividers", "Linien unter der Befehlsleiste und neben der Navigation"))
         f.addRow("Titelleiste:", check("ownTitlebar", "Tabs in der Titelleiste wie Windows 11 (nach Neustart)"))
         f.addRow("Transparenz:", check("glass", "Durchscheinende Fläche wie NeoNote (nach Neustart)"))
         op_row = QHBoxLayout()
@@ -4460,6 +4462,7 @@ class Explorer(QMainWindow):
         c.update(row=row, font=cfg["fontSize"], ctxw=cfg["ctxWidth"])
         c.update(mainwin=c["window"], central=c["window"], statusbg=c["window"], tabsel=c["bar"],
                  topfield=c["field"], topborder=c["fieldBorder"],
+                 divider=c["border"] if cfg["dividers"] else "transparent",
                  cborder=f"1px solid {c['border']}" if self.frameless and not self.isMaximized() else "none")
         ICON_PREFS["neoNav"] = cfg["neoNavIcons"]
         if self.glass:
@@ -4487,7 +4490,8 @@ class Explorer(QMainWindow):
                 lc.update(accent=on_light, accentStrong=on_light, sel=hex_rgba(on_light, 0.15))
             lc.update(row=row, font=cfg["fontSize"], ctxw=cfg["ctxWidth"], mainwin=lc["window"], central=lc["window"],
                       statusbg=lc["window"], tabsel=lc["bar"], cborder="none",
-                      topfield=lc["field"], topborder=lc["fieldBorder"])
+                      topfield=lc["field"], topborder=lc["fieldBorder"],
+                      divider=lc["border"] if cfg["dividers"] else "transparent")
         else:
             lc = c
         self.pane_colors = lc
