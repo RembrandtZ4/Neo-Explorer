@@ -32,7 +32,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComb
 
 APP_NAME = "Neo Explorer"
 APP_ID = "neoexplorer"
-VERSION = "1.2.20"
+VERSION = "1.2.21"
 
 LOCALE = QLocale(QLocale.German, QLocale.Germany)
 MIME_DB = QMimeDatabase()
@@ -219,7 +219,9 @@ QToolButton::menu-indicator { image: none; width: 0; }
 QLineEdit { background: %(field)s; border: 1px solid %(fieldBorder)s; border-radius: 5px; padding: 5px 8px;
     selection-background-color: %(accentStrong)s; selection-color: #ffffff; }
 QLineEdit:focus { border: 1px solid %(accent)s; background: %(fieldFocus)s; }
-QWidget#breadcrumb { background: %(field)s; border: 1px solid %(fieldBorder)s; border-radius: 5px; }
+QWidget#breadcrumb { background: %(topfield)s; border: 1px solid %(topborder)s; border-radius: 5px; }
+QLineEdit#search { background: %(topfield)s; border: 1px solid %(topborder)s; }
+QLineEdit#search:focus { background: %(fieldFocus)s; border: 1px solid %(accent)s; }
 QWidget#breadcrumb QToolButton { padding: 3px 5px; border-radius: 4px; }
 QWidget#breadcrumb QToolButton:disabled { color: %(text)s; }
 QLabel#crumbsep, QLabel#dim { color: %(textDim)s; }
@@ -337,9 +339,35 @@ ICON_PREFS = {"neoNav": False}
 
 
 def icon_theme_installed(name):
+    return name in installed_icon_themes()
+
+
+def installed_icon_themes():
     paths = QIcon.themeSearchPaths() + [str(Path.home() / ".local/share/icons"), str(Path.home() / ".icons"),
-                                         "/usr/share/icons"]
-    return any(os.path.isfile(os.path.join(p, name, "index.theme")) for p in paths)
+                                         "/usr/share/icons", "/usr/local/share/icons"]
+    out = []
+    for p in paths:
+        try:
+            for d in os.listdir(p):
+                if d not in out and os.path.isfile(os.path.join(p, d, "index.theme")):
+                    out.append(d)
+        except OSError:
+            pass
+    return out
+
+
+def find_win11_theme(light):
+    """Win11-Symbolpaket finden – Name je nach Installation „Win11-dark“, „Win11-default-dark“ usw."""
+    themes = [t for t in installed_icon_themes() if t.lower().startswith("win11")]
+    if not themes:
+        return None
+    dark = [t for t in themes if "dark" in t.lower()]
+    plain = [t for t in themes if "dark" not in t.lower() and "light" not in t.lower()]
+    pick = (plain or themes) if light else (dark or themes)
+    for pref in ("Win11", "Win11-default") if light else ("Win11-dark", "Win11-default-dark"):
+        if pref in pick:
+            return pref
+    return sorted(pick, key=len)[0]
 
 
 def neo_nav_default():
@@ -3221,6 +3249,10 @@ class OptionsDialog(QDialog):
         f.addRow("Akzentfarbe:", combo("accent", [(k, v[0]) for k, v in ACCENTS.items()]))
         f.addRow("Symbole:", combo("iconTheme", [("auto", "Automatisch (Win11, wenn installiert)"), ("system", "Wie das System"),
                                                 ("win11", "Win11"), ("breeze", "Breeze"), ("breeze-dark", "Breeze Dark")]))
+        found = [t for t in installed_icon_themes() if t.lower().startswith("win11")]
+        info = QLabel(f"Aktiv: {QIcon.themeName()}   ·   Win11 gefunden: {', '.join(found) if found else 'nein'}")
+        info.setObjectName("dim")
+        f.addRow("", info)
         f.addRow("", check("neoNavIcons", "Eigene Neo11-Navigationssymbole statt Symbolpaket"))
         f.addRow("Titelleiste:", check("ownTitlebar", "Tabs in der Titelleiste wie Windows 11 (nach Neustart)"))
         f.addRow("Transparenz:", check("glass", "Durchscheinende Fläche wie NeoNote (nach Neustart)"))
@@ -3738,6 +3770,7 @@ class Explorer(QMainWindow):
         self.crumb.navigate_url.connect(self.connect_network)
         lay.addWidget(self.crumb, 1)
         self.search = QLineEdit()
+        self.search.setObjectName("search")
         self.search.setPlaceholderText("Durchsuchen")
         self.search.setClearButtonEnabled(True)
         self._ic(self.search.addAction(QIcon(), QLineEdit.LeadingPosition), "edit-find")
@@ -4332,6 +4365,7 @@ class Explorer(QMainWindow):
         row, self.side_row = ROW_HEIGHTS.get(cfg["density"], ROW_HEIGHTS["normal"])
         c.update(row=row, font=cfg["fontSize"], ctxw=cfg["ctxWidth"])
         c.update(mainwin=c["window"], central=c["window"], statusbg=c["window"], tabsel=c["bar"],
+                 topfield=c["field"], topborder=c["fieldBorder"],
                  cborder=f"1px solid {c['border']}" if self.frameless and not self.isMaximized() else "none")
         ICON_PREFS["neoNav"] = cfg["neoNavIcons"]
         if self.glass:
@@ -4340,10 +4374,9 @@ class Explorer(QMainWindow):
             c.update(mainwin="transparent", central=hex_rgba(c["window"], a), statusbg="transparent",
                      strip="transparent", side="transparent", base="transparent", bar="transparent",
                      tabsel="rgba(0,0,0,0.06)" if light else "rgba(255,255,255,0.07)",
-                     # Adress- und Suchfeld: leicht aufgehellt, aber durchscheinend auf derselben Fläche
-                     field="rgba(255,255,255,0.45)" if light else "rgba(255,255,255,0.06)",
-                     fieldFocus="rgba(255,255,255,0.65)" if light else "rgba(255,255,255,0.10)",
-                     fieldBorder="rgba(0,0,0,0.10)" if light else "rgba(255,255,255,0.08)")
+                     # Adress- und Suchfeld gehören zur Fläche – erst beim Hineinklicken sichtbar
+                     topfield="transparent", topborder="transparent",
+                     fieldFocus="rgba(255,255,255,0.55)" if light else "rgba(255,255,255,0.08)")
             if cfg["glassMenus"]:
                 c.update(menu=hex_rgba(c["menu"], min(1.0, a + 0.08)))
         app = QApplication.instance()
@@ -4359,7 +4392,8 @@ class Explorer(QMainWindow):
             else:
                 lc.update(accent=on_light, accentStrong=on_light, sel=hex_rgba(on_light, 0.15))
             lc.update(row=row, font=cfg["fontSize"], ctxw=cfg["ctxWidth"], mainwin=lc["window"], central=lc["window"],
-                      statusbg=lc["window"], tabsel=lc["bar"], cborder="none")
+                      statusbg=lc["window"], tabsel=lc["bar"], cborder="none",
+                      topfield=lc["field"], topborder=lc["fieldBorder"])
         else:
             lc = c
         self.pane_colors = lc
@@ -4374,11 +4408,12 @@ class Explorer(QMainWindow):
         f.setPointSize(cfg["fontSize"])
         app.setFont(f)
 
-        win11 = icon_theme_installed("Win11" if light else "Win11-dark") and ("Win11" if light else "Win11-dark")
+        win11 = find_win11_theme(light)
         wanted = {"system": self.base_icon_theme, "breeze": "breeze", "breeze-dark": "breeze-dark",
                   "win11": win11 or self.base_icon_theme,
                   "auto": win11 or ("breeze" if light else self.base_icon_theme)}.get(cfg["iconTheme"], self.base_icon_theme)
         if wanted and wanted != QIcon.themeName():
+            print(f"neoexplorer: Symbolpaket {wanted} (vorher {QIcon.themeName()})", file=sys.stderr)
             QIcon.setThemeName(wanted)
             self.icon_provider.cache.clear()
             self.fs.setIconProvider(self.icon_provider)
