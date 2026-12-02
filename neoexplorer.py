@@ -17,22 +17,22 @@ import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-from PySide6.QtCore import (QPoint, QPointF, QRect, QRectF, QCollator, QDir, QEvent, QFileInfo, QItemSelection, QItemSelectionModel, QLocale, QMimeData,
+from PySide6.QtCore import (QByteArray, QDate, QDateTime, QFileSystemWatcher, QPoint, QPointF, QRect, QRectF, QCollator, QDir, QEvent, QFileInfo, QItemSelection, QItemSelectionModel, QLocale, QMimeData,
                             QMimeDatabase, QModelIndex, QPersistentModelIndex, QObject, QRunnable, QSettings, QSize, QSortFilterProxyModel,
                             QStandardPaths, QStorageInfo, Qt, QThread, QThreadPool, QTimer, QUrl, Signal)
 from PySide6.QtGui import (QAbstractFileIconProvider, QColor, QDesktopServices, QGuiApplication, QIcon, QImage,
-                           QDrag, QFont, QImageReader, QKeySequence, QPainter, QPalette, QPen, QPixmap, QShortcut,
+                           QCursor, QDrag, QFont, QImageReader, QKeySequence, QPainter, QPalette, QPen, QPixmap, QShortcut,
                            QStandardItem, QStandardItemModel)
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
                                QBoxLayout, QFileIconProvider, QFileSystemModel, QFormLayout, QFrame, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
-                               QListView, QListWidget, QListWidgetItem, QMainWindow, QSizePolicy, QStyle, QMenu, QMessageBox, QPlainTextEdit, QProgressBar, QProgressDialog, QPushButton,
-                               QSlider, QSpinBox, QSplitter, QStackedWidget, QStyledItemDelegate,
+                               QColumnView, QListView, QListWidget, QListWidgetItem, QMainWindow, QSizePolicy, QStyle, QMenu, QMessageBox, QPlainTextEdit, QProgressBar, QProgressDialog, QPushButton,
+                               QScrollArea, QSlider, QSpinBox, QSplitter, QStackedWidget, QStyledItemDelegate,
                                QStyleOptionViewItem, QTabBar, QTabWidget, QToolButton, QTreeView, QTreeWidget, QTreeWidgetItem, QWidgetAction,
                                QVBoxLayout, QWidget)
 
 APP_NAME = "Neo Explorer"
 APP_ID = "neoexplorer"
-VERSION = "1.3.0"
+VERSION = "1.3.1"
 
 LOCALE = QLocale(QLocale.German, QLocale.Germany)
 MIME_DB = QMimeDatabase()
@@ -40,7 +40,8 @@ HOME = QDir.homePath()
 THIS_PC = "computer:///"
 RECENT = "recent:///"
 GALLERY = "gallery:///"
-VIRTUAL = (RECENT, GALLERY)
+TRASH = "trash:///"
+VIRTUAL = (RECENT, GALLERY, TRASH)
 TRASH_FILES = os.path.join(QStandardPaths.writableLocation(QStandardPaths.GenericDataLocation), "Trash", "files")
 
 IMAGE_SUFFIXES = {bytes(f).decode().lower() for f in QImageReader.supportedImageFormats()} - {"pdf", "svg", "svgz"}
@@ -136,11 +137,12 @@ DEFAULTS = {
     "showNetwork": True,
     "showTrash": True,
     "singleClick": False,
+    "renameSelectExt": False,   # Umbenennen: Endung mit markieren (Windows: nein)
     "slowClickRename": True,
     # Funktionen aus Dolphins Kontextmenü (jede einzeln abschaltbar)
     "dolphinItems": "duplicate,copyto,moveto,share,hide,tags,compare,checksum,places",
     "recentTargets": "",        # zuletzt benutzte Ziele für „Kopieren nach / Verschieben nach“    # markiertes Element nach kurzer Pause noch einmal anklicken → umbenennen
-    "startMode": "home",        # home | last
+    "startMode": "home",        # pc | home | recent | last | custom
     "showExtensions": True,
     "showHidden": False,
     "foldersFirst": True,
@@ -164,6 +166,39 @@ DEFAULTS = {
     "checkBoxes": False,        # Kontrollkästchen zum Markieren
     "folderSizes": True,        # Ordnergröße in der Spalte „Größe“ (im Hintergrund, nicht auf Netzlaufwerken)
     "groupBy": "none",          # Gruppieren nach: none | name | type | date | size
+    "neoImageIcons": True,      # Bilddateien mit eigenen Neo11-Symbolen (Formatkürzel)
+    "roundCorners": True,       # Fenster mit runden Ecken wie Windows 11 (rahmenloses Fenster, nach Neustart)
+    "cornerRadius": 8,
+    "scrollAlpha": 35,          # Helligkeit des Scrollbalkens (Deckkraft in %)
+    "scrollWidth": 6,
+    "scrollWidthHover": 12,
+    "scrollAlwaysWide": False,
+    "tabMinWidth": 130,
+    "tabMaxWidth": 230,
+    "tabHeight": 32,
+    "tabFont": 0,               # 0 = wie überall
+    "tabClose": "always",       # always | hover | active
+    "tabIcons": True,
+    "tabShrink": True,
+    "gearPos": "cmdbar",        # cmdbar | title | status | off
+    "searchIcon": "neo",        # neo | theme | off
+    "searchBg": "", "searchFocusBg": "", "searchBorder": "", "searchRadius": 5,
+    "addrLikeSearch": False,
+    "addrBg": "", "addrFocusBg": "", "addrBorder": "", "addrRadius": 5,
+    "sidebarTop": 6, "sidebarLeft": 4, "sidebarBottom": 6, "sidebarRow": 0,
+    "barHeight": 13, "barRadius": 0, "barColor": "silver", "barCustom": "#26a0da",
+    "barFullColor": "", "barFullAt": 90, "barWarn": False, "barWarnColor": "", "barWarnAt": 75,
+    "barBg": "", "barGradient": False,
+    "startFolder": "",
+    "newTabMode": "start",      # start | pc | home | same
+    "folderTemplates": True,    # Ordnertypen (Videos, Bilder …) mit eigener Standardansicht
+    "detailsZoom": True,        # Strg+Mausrad/Regler: Details erst größer, dann nächste Ansicht
+    "detailsZoomLevel": 0,
+    "viewGallery": True, "viewColumns": True, "viewTimeline": True,
+    "dragHint": True,
+    "recentTrack": True,
+    "optionsPreview": False,
+    "searchViewMode": "details",
     "extraCols": "",            # sichtbare Zusatzspalten (Nummern, kommagetrennt)       # Aktionen aus KDE-Dienstmenüs (kio/servicemenus) anzeigen – wie in Dolphin
 }
 
@@ -204,8 +239,9 @@ QWidget#tabstrip { background: %(strip)s; }
 QWidget#topbar, QWidget#commandbar { background: %(bar)s; }
 QWidget#commandbar { border-bottom: 1px solid %(divider)s; }
 QTabBar#tabs { background: transparent; }
-QTabBar#tabs::tab { background: transparent; color: %(textDim)s; padding: 7px 6px 7px 12px; margin: 6px 1px 0 1px;
-    min-width: 130px; max-width: 230px; border-top-left-radius: 8px; border-top-right-radius: 8px; }
+QTabBar#tabs::tab { background: transparent; color: %(textDim)s; padding: %(tabpad)spx 6px %(tabpad)spx 12px; margin: 6px 1px 0 1px;
+    border-top-left-radius: 8px; border-top-right-radius: 8px;
+    font-size: %(tabfont)spt; }
 QTabBar#tabs::tab:hover { background: %(hover)s; color: %(text)s; }
 QTabBar#tabs::tab:selected { background: %(tabsel)s; color: %(text)s; }
 QTabBar#tabs QToolButton { background: %(strip)s; border-radius: 4px; }
@@ -225,13 +261,15 @@ QToolButton::menu-indicator { image: none; width: 0; }
 QLineEdit { background: %(field)s; border: 1px solid %(fieldBorder)s; border-radius: 5px; padding: 5px 8px;
     selection-background-color: %(accentStrong)s; selection-color: #ffffff; }
 QLineEdit:focus { border: 1px solid %(accent)s; background: %(fieldFocus)s; }
-QWidget#breadcrumb { background: %(topfield)s; border: 1px solid %(topborder)s; border-radius: 5px; }
-QLineEdit#search { background: %(topfield)s; border: 1px solid %(topborder)s; }
-QLineEdit#search:focus { background: %(fieldFocus)s; border: 1px solid %(accent)s; }
+QWidget#breadcrumb { background: %(addrbg)s; border: 1px solid %(addrborder)s; border-radius: %(addrradius)spx; }
+QWidget#breadcrumb QLineEdit { border-radius: %(addrradius)spx; }
+QWidget#breadcrumb QLineEdit:focus { background: %(addrfocus)s; }
+QLineEdit#search { background: %(searchbg)s; border: 1px solid %(searchborder)s; border-radius: %(searchradius)spx; }
+QLineEdit#search:focus { background: %(searchfocus)s; border: 1px solid %(accent)s; }
 QWidget#breadcrumb QToolButton { padding: 3px 5px; border-radius: 4px; }
 QWidget#breadcrumb QToolButton:disabled { color: %(text)s; }
 QLabel#crumbsep, QLabel#dim { color: %(textDim)s; }
-QTreeWidget#sidebar { background: %(side)s; border: none; outline: 0; padding: 6px 4px; }
+QTreeWidget#sidebar { background: %(side)s; border: none; outline: 0; padding: %(sbtop)spx 4px %(sbbottom)spx %(sbleft)spx; }
 QTreeWidget#sidebar::item { border-radius: 5px; padding-left: 2px; }
 QTreeWidget#sidebar::item:hover { background: %(hover)s; }
 QTreeWidget#sidebar::item:selected { background: %(sel)s; color: %(textStrong)s; }
@@ -241,6 +279,15 @@ QTreeView#details::item { height: %(row)spx; border: none; }
 QTreeView#details::item:hover, QListView#icons::item:hover { background: %(hover)s; }
 QTreeView#details::item:selected, QListView#icons::item:selected { background: %(sel)s; color: %(textStrong)s; }
 QListView#icons::item { border-radius: 6px; padding: 4px; }
+QColumnView#columns, QColumnView#columns QListView { background: %(base)s; border: none; outline: 0; }
+QColumnView#columns QListView { border-right: 1px solid %(divider)s; }
+QColumnView#columns QListView::item { min-height: %(row)spx; border-radius: 5px; padding: 0 4px; }
+QColumnView#columns QListView::item:hover { background: %(hover)s; }
+QColumnView#columns QListView::item:selected { background: %(sel)s; color: %(textStrong)s; }
+QListWidget#timelinejump { background: transparent; border: none; outline: 0; padding-top: 8px; }
+QListWidget#timelinejump::item { padding: 4px 8px; border-radius: 4px; color: %(textDim)s; }
+QListWidget#timelinejump::item:hover { background: %(hover)s; color: %(text)s; }
+QListWidget#timelinejump::item:selected { background: %(sel)s; color: %(textStrong)s; }
 QHeaderView { background: %(base)s; }
 QHeaderView::section { background: %(base)s; color: %(textDim)s; border: none; border-right: 1px solid %(border)s; padding: 5px 8px; }
 QHeaderView::section:hover { background: %(hover)s; }
@@ -268,12 +315,16 @@ QMenu::item:disabled { color: %(textOff)s; }
 QMenu::separator { height: 1px; background: %(menuBorder)s; margin: 4px 6px; }
 QMenu#ctx { min-width: %(ctxw)spx; }
 QToolTip { background: %(menu)s; color: %(text)s; border: 1px solid %(menuBorder)s; padding: 4px; }
-QScrollBar:vertical { background: transparent; width: 10px; margin: 2px; }
-QScrollBar::handle:vertical { background: %(scroll)s; border-radius: 4px; min-height: 30px; }
-QScrollBar::handle:vertical:hover { background: %(scrollHover)s; }
-QScrollBar:horizontal { background: transparent; height: 10px; margin: 2px; }
-QScrollBar::handle:horizontal { background: %(scroll)s; border-radius: 4px; min-width: 30px; }
-QScrollBar::handle:horizontal:hover { background: %(scrollHover)s; }
+QScrollBar:vertical { background: transparent; width: %(sbw)spx; margin: 2px; }
+QScrollBar:vertical:hover { width: %(sbwh)spx; }
+QScrollBar::handle:vertical { background: %(scroll)s; border-radius: %(sbr)spx; min-height: 30px; }
+QScrollBar::handle:vertical:hover { background: %(scrollHover)s; border-radius: %(sbrh)spx; }
+QScrollBar::handle:vertical:pressed { background: %(scrollPress)s; }
+QScrollBar:horizontal { background: transparent; height: %(sbw)spx; margin: 2px; }
+QScrollBar:horizontal:hover { height: %(sbwh)spx; }
+QScrollBar::handle:horizontal { background: %(scroll)s; border-radius: %(sbr)spx; min-width: 30px; }
+QScrollBar::handle:horizontal:hover { background: %(scrollHover)s; border-radius: %(sbrh)spx; }
+QScrollBar::handle:horizontal:pressed { background: %(scrollPress)s; }
 QScrollBar::add-line, QScrollBar::sub-line { width: 0; height: 0; }
 QScrollBar::add-page, QScrollBar::sub-page { background: none; }
 QPushButton { background: %(button)s; border: 1px solid %(buttonBorder)s; border-radius: 5px; padding: 6px 14px; }
@@ -320,6 +371,121 @@ def light_icon(*names):
 def hex_rgba(hexcolor, alpha):
     c = QColor(hexcolor)
     return f"rgba({c.red()},{c.green()},{c.blue()},{alpha})"
+
+
+def _icon_from_painter(draw, size=16):
+    ic = QIcon()
+    for scale in (1, 2, 3):
+        pm = QPixmap(size * scale, size * scale)
+        pm.fill(Qt.transparent)
+        p = QPainter(pm)
+        p.setRenderHint(QPainter.Antialiasing)
+        p.scale(scale, scale)
+        draw(p)
+        p.end()
+        pm.setDevicePixelRatio(scale)
+        ic.addPixmap(pm)
+    return ic
+
+
+def neo_search_icon(color):
+    """Moderne Lupe im Windows-11-Stil: dünner Kreis, kurzer runder Griff."""
+    def draw(p):
+        p.setPen(QPen(color, 1.5, Qt.SolidLine, Qt.RoundCap))
+        p.setBrush(Qt.NoBrush)
+        p.drawEllipse(QRectF(2.25, 2.25, 8.5, 8.5))
+        p.drawLine(QPointF(9.9, 9.9), QPointF(13.6, 13.6))
+    return _icon_from_painter(draw)
+
+
+def neo_gear_icon(color):
+    """Zahnrad: acht runde Zähne, Loch in der Mitte – flach, passend zur Lupe."""
+    import math
+
+    def draw(p):
+        from PySide6.QtGui import QPainterPath
+        path = QPainterPath()
+        cx = cy = 8.0
+        pts = []
+        for i in range(16):
+            ang = math.pi * 2 * i / 16 - math.pi / 16
+            r = 7.0 if i % 2 == 0 else 5.4
+            for d in (-0.12, 0.12):
+                pts.append(QPointF(cx + r * math.cos(ang + d), cy + r * math.sin(ang + d)))
+        path.moveTo(pts[0])
+        for q in pts[1:]:
+            path.lineTo(q)
+        path.closeSubpath()
+        hole = QPainterPath()
+        hole.addEllipse(QPointF(cx, cy), 2.3, 2.3)
+        p.setPen(QPen(color, 1.3, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        p.setBrush(Qt.NoBrush)
+        p.drawPath(path)
+        p.drawPath(hole)
+    return _icon_from_painter(draw)
+
+
+def drag_cursor_pixmap(action):
+    """Zeiger beim Ziehen im Neo11-Stil: Pfeil mit kleiner Plakette (+ Kopieren, → Verschieben, ↗ Verknüpfung)."""
+    pm = QPixmap(32, 32)
+    pm.fill(Qt.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.Antialiasing)
+    arrow = [QPointF(1, 1), QPointF(1, 17), QPointF(5, 13), QPointF(8, 20), QPointF(11, 19), QPointF(8, 12), QPointF(13, 12)]
+    p.setPen(QPen(QColor("#202020"), 1.2))
+    p.setBrush(QColor("#ffffff"))
+    p.drawPolygon(arrow)
+    badge = QRectF(13, 15, 16, 16)
+    p.setPen(QPen(QColor("#ffffff"), 1.2))
+    p.setBrush(QColor({Qt.CopyAction: "#26a06a", Qt.MoveAction: "#3b82e6", Qt.LinkAction: "#9358e8"}.get(action, "#3b82e6")))
+    p.drawRoundedRect(badge, 4, 4)
+    p.setPen(QPen(QColor("#ffffff"), 1.8, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+    c = badge.center()
+    if action == Qt.CopyAction:
+        p.drawLine(QPointF(c.x() - 4, c.y()), QPointF(c.x() + 4, c.y()))
+        p.drawLine(QPointF(c.x(), c.y() - 4), QPointF(c.x(), c.y() + 4))
+    elif action == Qt.MoveAction:
+        p.drawLine(QPointF(c.x() - 4, c.y()), QPointF(c.x() + 4, c.y()))
+        p.drawPolyline([QPointF(c.x() + 1, c.y() - 3), QPointF(c.x() + 4, c.y()), QPointF(c.x() + 1, c.y() + 3)])
+    else:
+        p.drawLine(QPointF(c.x() - 3, c.y() + 3), QPointF(c.x() + 3, c.y() - 3))
+        p.drawPolyline([QPointF(c.x() - 1, c.y() - 3), QPointF(c.x() + 3, c.y() - 3), QPointF(c.x() + 3, c.y() + 1)])
+    p.end()
+    return pm
+
+
+def style_extras(cfg, light, font):
+    """Werte für das Stylesheet aus den Optionen: Scrollbalken, Tabs, Seitenleiste."""
+    a = max(0.05, min(0.95, cfg["scrollAlpha"] / 100))
+    base = "0,0,0" if light else "255,255,255"
+    w, wh = cfg["scrollWidth"], max(cfg["scrollWidth"], cfg["scrollWidthHover"])
+    if cfg["scrollAlwaysWide"]:
+        w = wh
+    pad = max(2, (cfg["tabHeight"] - 18) // 2)
+    return dict(scroll=f"rgba({base},{a:.2f})", scrollHover=f"rgba({base},{min(0.95, a + 0.2):.2f})",
+                scrollPress=f"rgba({base},{min(0.98, a + 0.35):.2f})", sbw=w + 4, sbwh=wh + 4,
+                sbr=max(1, w // 2), sbrh=max(1, wh // 2),
+                tabmin=cfg["tabMinWidth"], tabmax=max(cfg["tabMinWidth"], cfg["tabMaxWidth"]), tabpad=pad,
+                tabfont=cfg["tabFont"] or font,
+                sbtop=cfg["sidebarTop"], sbleft=cfg["sidebarLeft"], sbbottom=cfg["sidebarBottom"])
+
+
+def field_styles(cfg, c):
+    """Such- und Adressfeld: Standard wie bisher (Werte aus dem Design), eigene Farben optional."""
+    def css(v, fallback):
+        if not v:
+            return fallback
+        q = qcolor(v)
+        return f"rgba({q.red()},{q.green()},{q.blue()},{q.alphaF():.3f})"
+    out = dict(searchbg=css(cfg["searchBg"], c["topfield"]), searchborder=css(cfg["searchBorder"], c["topborder"]),
+               searchfocus=css(cfg["searchFocusBg"], c["fieldFocus"]), searchradius=cfg["searchRadius"])
+    if cfg["addrLikeSearch"]:
+        out.update(addrbg=out["searchbg"], addrborder=out["searchborder"], addrfocus=out["searchfocus"],
+                   addrradius=out["searchradius"])
+    else:
+        out.update(addrbg=css(cfg["addrBg"], c["topfield"]), addrborder=css(cfg["addrBorder"], c["topborder"]),
+                   addrfocus=css(cfg["addrFocusBg"], c["fieldFocus"]), addrradius=cfg["addrRadius"])
+    return out
 
 
 def human_size(n):
@@ -548,30 +714,37 @@ class ThemeFiles:  # noqa: D101
 
 THEME_FILES = ThemeFiles()
 MEDIA_PREFIXES = ("audio-", "video-", "application-ogg", "application-vnd.rn-realmedia")
-NEO_MEDIA = ThemeFiles(inherit=False, prefixes=MEDIA_PREFIXES)   # Audio/Video aus Neo11-Silber (eigener Entwurf)
+IMAGE_PREFIXES = ("image-",)
+NEO_MEDIA = ThemeFiles(inherit=False, prefixes=MEDIA_PREFIXES + IMAGE_PREFIXES)   # Audio/Video aus Neo11-Silber (eigener Entwurf)
 
 
 def theme_icon(*names):
-    if ICON_PREFS.get("neoMedia") and NEO_MEDIA.theme:
+    if (ICON_PREFS.get("neoMedia") or ICON_PREFS.get("neoImage")) and NEO_MEDIA.theme:
+        want = (MEDIA_PREFIXES if ICON_PREFS.get("neoMedia") else ()) + (IMAGE_PREFIXES if ICON_PREFS.get("neoImage") else ())
         for n in names:
-            if n and n.startswith(MEDIA_PREFIXES):
+            if n and want and n.startswith(want):
                 ic = NEO_MEDIA.icon(n)
                 if ic is not None and not ic.isNull():
                     return ic
+    # Erst im gewählten Paket (z. B. Win11). Programmsymbole (mediainfo, kate …) fehlen dort oft – die kommen
+    # dann aus dem System (hicolor), bevor ein allgemeines Ersatzsymbol (application-x-executable) gewinnt.
     for n in names:
-        if n and n.startswith("neo11-nav") and not ICON_PREFS["neoNav"]:
+        if not n or (n.startswith("neo11-nav") and not ICON_PREFS["neoNav"]):
             continue
-        if n and THEME_FILES.theme:
+        if THEME_FILES.theme:
             ic = THEME_FILES.icon(n)
             if ic is not None and not ic.isNull():
                 return ic
-    for n in names:
-        if n and n.startswith("neo11-nav") and not ICON_PREFS["neoNav"]:
-            continue
-        if n:
+        if "-" not in n or "." in n:          # Programmname (mediainfo, org.kde.kate) statt Ersatzsymbol
             ic = QIcon.fromTheme(n)
             if not ic.isNull():
                 return ic
+    for n in names:
+        if not n or (n.startswith("neo11-nav") and not ICON_PREFS["neoNav"]):
+            continue
+        ic = QIcon.fromTheme(n)
+        if not ic.isNull():
+            return ic
     return QIcon()
 
 
@@ -581,6 +754,17 @@ def run_detached(cmd):
         return True
     except FileNotFoundError:
         return False
+
+
+def open_file(path):
+    """Datei mit der Standardanwendung öffnen – direkt über KDE, damit nicht das Auswahlfenster
+    des Portals („Anwendung auswählen“) erscheint."""
+    url = QUrl.fromLocalFile(path).toString()
+    for cmd in ((KIOCLIENT, "exec", url) if KIOCLIENT else None, ("kde-open", url), ("gio", "open", path),
+                ("xdg-open", path)):
+        if cmd and cmd[0] and shutil.which(cmd[0]) and run_detached(list(cmd)):
+            return True
+    return QDesktopServices.openUrl(QUrl.fromLocalFile(path))
 
 
 KIOCLIENT = shutil.which("kioclient") or shutil.which("kioclient6") or shutil.which("kioclient5")
@@ -851,6 +1035,56 @@ class _BandOverlay(QWidget):
         p.drawRect(self.rect().adjusted(0, 0, -1, -1))
 
 
+DOUBLE_EXTS = (".tar.gz", ".tar.xz", ".tar.bz2", ".tar.zst", ".tar.lz", ".tar.lzma", ".tar.lz4", ".tar.br")
+
+
+def base_name_length(name, is_dir=False):
+    """Länge des Namens ohne Endung – wie Windows markiert nur dieser Teil beim Umbenennen."""
+    if is_dir:
+        return len(name)
+    low = name.lower()
+    for ext in DOUBLE_EXTS:
+        if low.endswith(ext) and len(name) > len(ext):
+            return len(name) - len(ext)
+    dot = name.rfind(".")
+    return dot if dot > 0 else len(name)
+
+
+def select_base_name(editor, is_dir=False, with_ext=False):
+    try:
+        text = editor.text()
+    except RuntimeError:          # Editor schon wieder zu
+        return
+    n = len(text) if with_ext else base_name_length(text, is_dir)
+    editor.setSelection(0, n)
+
+
+class RenameEditGuard(QObject):
+    """Umbenennen-Feld: Klick setzt Anker an die Klickstelle, Ziehen markiert von dort aus. Solange das Feld
+    offen ist, scrollt die Liste nicht selbst mit (sonst wandert der Text unter der Maus weg)."""
+
+    def __init__(self, editor, view):
+        super().__init__(editor)
+        self.view = view
+        self.auto = view.hasAutoScroll()
+        view.setAutoScroll(False)
+        editor.installEventFilter(self)
+        editor.destroyed.connect(self._restore)
+
+    def _restore(self, *_):
+        try:
+            self.view.setAutoScroll(self.auto)
+        except RuntimeError:
+            pass
+
+    def eventFilter(self, obj, ev):
+        if ev.type() == QEvent.MouseButtonPress and ev.button() == Qt.LeftButton and not ev.modifiers():
+            pos = obj.cursorPositionAt(ev.position().toPoint())
+            obj.deselect()
+            obj.setCursorPosition(pos)
+        return False
+
+
 class CheckDelegate(QStyledItemDelegate):
     """Kontrollkästchen zum Markieren (Option „checkBoxes“): Detailansicht links vor dem Symbol,
     Symbolansicht oben links auf dem Symbol (beim Drüberfahren oder wenn markiert)."""
@@ -876,7 +1110,17 @@ class CheckDelegate(QStyledItemDelegate):
                              f"border: 1px solid {c['accent']}; border-radius: 4px; padding: 1px 4px; }}")
             self.editing = QPersistentModelIndex(index)
             ed.destroyed.connect(self._editor_gone)
+            if isinstance(ed, QLineEdit):
+                ed.setDragEnabled(False)
+                ed._rename_guard = RenameEditGuard(ed, self.view)
         return ed
+
+    def setEditorData(self, editor, index):
+        super().setEditorData(editor, index)
+        if isinstance(editor, QLineEdit):
+            path = index.data(QFileSystemModel.FilePathRole) or index.data(Qt.UserRole)
+            is_dir = isinstance(path, str) and os.path.isdir(path)
+            QTimer.singleShot(0, lambda e=editor, d=is_dir: select_base_name(e, d, self.win.cfg["renameSelectExt"]))
 
     def _editor_gone(self, *_):
         self.editing = None
@@ -1002,6 +1246,21 @@ class CheckDelegate(QStyledItemDelegate):
         p.restore()
 
     def paint(self, p, option, index):
+        hover = getattr(self.win, "_drop_hover", None)
+        if hover is not None and hover.isValid() and index.column() == 0 and hover.row() == index.row() \
+                and hover.parent() == index.parent():
+            c = getattr(self.win, "pane_colors", self.win.colors)
+            p.save()
+            p.setRenderHint(QPainter.Antialiasing)
+            col = QColor(c["accent"])
+            p.setPen(QPen(col, 1.5))
+            col.setAlphaF(0.18)
+            p.setBrush(col)
+            r = QRectF(option.rect).adjusted(1, 1, -1, -1)
+            if isinstance(self.view, QTreeView):
+                r.setRight(self.view.viewport().width() - 2)
+            p.drawRoundedRect(r, 5, 5)
+            p.restore()
         label = self._first_of_group(index)
         if label is not None:
             self._paint_group(p, option, index, label)
@@ -1336,6 +1595,236 @@ def trash_dirs_for(path):
     return dirs
 
 
+def home_trash():
+    data = os.environ.get("XDG_DATA_HOME") or os.path.join(HOME, ".local/share")
+    return os.path.join(data, "Trash")
+
+
+def all_trash_dirs():
+    """Alle Papierkörbe: im Home-Ordner und auf jedem eingehängten Laufwerk (.Trash-<uid>, .Trash/<uid>)."""
+    uid = os.getuid()
+    out = [(home_trash(), None)]
+    seen = {os.path.realpath(out[0][0])}
+    for st in QStorageInfo.mountedVolumes():
+        if not st.isValid() or not st.isReady():
+            continue
+        top = st.rootPath()
+        for d in (os.path.join(top, f".Trash-{uid}"), os.path.join(top, ".Trash", str(uid))):
+            if os.path.isdir(os.path.join(d, "files")) and os.path.realpath(d) not in seen:
+                seen.add(os.path.realpath(d))
+                out.append((d, top))
+    return out
+
+
+def _trash_target(path):
+    """Papierkorb-Ordner auf demselben Laufwerk wie path (nach freedesktop-Standard) – oder None."""
+    try:
+        dev = os.lstat(path).st_dev
+    except OSError:
+        return None
+    home = home_trash()
+    try:
+        os.makedirs(os.path.join(home, "files"), exist_ok=True)
+        os.makedirs(os.path.join(home, "info"), exist_ok=True)
+        if os.stat(home).st_dev == dev:
+            return home, None
+    except OSError:
+        pass
+    try:
+        top = QStorageInfo(os.path.dirname(os.path.abspath(path)) or "/").rootPath()
+    except Exception:  # noqa: BLE001
+        return None
+    uid = os.getuid()
+    shared = os.path.join(top, ".Trash")
+    candidates = []
+    try:
+        st = os.lstat(shared)
+        if not os.path.islink(shared) and os.path.isdir(shared) and st.st_mode & 0o1000:   # Sticky-Bit
+            candidates.append(os.path.join(shared, str(uid)))
+    except OSError:
+        pass
+    candidates.append(os.path.join(top, f".Trash-{uid}"))
+    for d in candidates:
+        try:
+            os.makedirs(os.path.join(d, "files"), mode=0o700, exist_ok=True)
+            os.makedirs(os.path.join(d, "info"), mode=0o700, exist_ok=True)
+            if os.stat(d).st_dev == dev:
+                return d, top
+        except OSError:
+            continue
+    return None
+
+
+def fast_trash(path):
+    """In den Papierkorb verschieben – auf demselben Laufwerk nur umbenennen (sofort fertig).
+    True bei Erfolg, False wenn das nicht geht (dann übernimmt kioclient/gio)."""
+    from urllib.parse import quote
+    from datetime import datetime
+    path = os.path.abspath(path)
+    tgt = _trash_target(path)
+    if not tgt:
+        return False
+    tdir, top = tgt
+    base = os.path.basename(path.rstrip("/")) or "Element"
+    rel = path if top is None else os.path.relpath(path, top)
+    info_txt = (f"[Trash Info]\nPath={quote(rel, safe='/')}\n"
+                f"DeletionDate={datetime.now().strftime('%Y-%m-%dT%H:%M:%S')}\n")
+    stem, ext = os.path.splitext(base)
+    for n in range(1, 10000):
+        name = base if n == 1 else f"{stem} ({n}){ext}"
+        info = os.path.join(tdir, "info", name + ".trashinfo")
+        try:
+            fd = os.open(info, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        except FileExistsError:
+            continue
+        except OSError:
+            return False
+        dest = os.path.join(tdir, "files", name)
+        if os.path.lexists(dest):
+            os.close(fd)
+            os.remove(info)
+            continue
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(info_txt)
+        try:
+            os.rename(path, dest)
+        except OSError:
+            try:
+                os.remove(info)
+            except OSError:
+                pass
+            return False
+        return True
+    return False
+
+
+def trash_entries():
+    """Inhalt aller Papierkörbe: dict(path, name, orig, date, info)."""
+    from urllib.parse import unquote
+    out = []
+    for tdir, top in all_trash_dirs():
+        info_dir = os.path.join(tdir, "info")
+        try:
+            names = os.listdir(info_dir)
+        except OSError:
+            continue
+        for f in names:
+            if not f.endswith(".trashinfo"):
+                continue
+            fp = os.path.join(info_dir, f)
+            item = os.path.join(tdir, "files", f[: -len(".trashinfo")])
+            if not os.path.lexists(item):
+                continue
+            try:
+                txt = open(fp, encoding="utf-8", errors="replace").read()
+            except OSError:
+                continue
+            m = re.search(r"^Path=(.*)$", txt, re.M)
+            d = re.search(r"^DeletionDate=(.*)$", txt, re.M)
+            orig = unquote(m.group(1)) if m else ""
+            if top and orig and not orig.startswith("/"):
+                orig = os.path.join(top, orig)
+            out.append({"path": item, "name": os.path.basename(orig) if orig else os.path.basename(item),
+                        "orig": orig, "date": d.group(1) if d else "", "info": fp})
+    return out
+
+
+def trash_is_empty():
+    for tdir, _top in all_trash_dirs():
+        try:
+            if any(n.endswith(".trashinfo") for n in os.listdir(os.path.join(tdir, "info"))):
+                return False
+        except OSError:
+            continue
+    return True
+
+
+def restore_entry(entry):
+    """Ein Element an seinen ursprünglichen Ort zurücklegen; bei Namensgleichheit „Name (2)“. Gibt Ziel zurück."""
+    orig = entry["orig"]
+    if not orig:
+        raise OSError("Ursprünglicher Ort unbekannt")
+    os.makedirs(os.path.dirname(orig), exist_ok=True)
+    dest = orig
+    if os.path.lexists(dest):
+        stem, ext = os.path.splitext(os.path.basename(orig))
+        for n in range(2, 1000):
+            cand = os.path.join(os.path.dirname(orig), f"{stem} ({n}){ext}")
+            if not os.path.lexists(cand):
+                dest = cand
+                break
+    shutil.move(entry["path"], dest)
+    try:
+        os.remove(entry["info"])
+    except OSError:
+        pass
+    return dest
+
+
+def empty_all_trash():
+    errors = []
+    for tdir, _top in all_trash_dirs():
+        for sub in ("files", "info"):
+            d = os.path.join(tdir, sub)
+            try:
+                names = os.listdir(d)
+            except OSError:
+                continue
+            for n in names:
+                p = os.path.join(d, n)
+                try:
+                    if os.path.isdir(p) and not os.path.islink(p):
+                        shutil.rmtree(p)
+                    else:
+                        os.remove(p)
+                except OSError as e:
+                    errors.append(f"{n}: {e}")
+        try:
+            os.remove(os.path.join(tdir, "directorysizes"))
+        except OSError:
+            pass
+    return errors
+
+
+class TrashJob(QThread):
+    """Löschen in den Papierkorb im Hintergrund – die Oberfläche bleibt bedienbar."""
+    done = Signal(list, str)      # erfolgreich verschobene Pfade, Fehlermeldung
+
+    def __init__(self, paths, mode="trash", parent=None):
+        super().__init__(parent)
+        self.paths, self.mode = paths, mode
+
+    def run(self):
+        ok, rest, err = [], [], ""
+        if self.mode == "empty":
+            errs = empty_all_trash()
+            self.done.emit([], "\n".join(errs[:20]))
+            return
+        for p in self.paths:
+            try:
+                (ok if fast_trash(p) else rest).append(p)
+            except Exception:  # noqa: BLE001
+                rest.append(p)
+        if rest:
+            urls = [QUrl.fromLocalFile(p).toString() for p in rest]
+            for cmd in ((kio("move", *urls, "trash:/") if KIOCLIENT else None), ["gio", "trash", *rest]):
+                if not cmd:
+                    continue
+                try:
+                    r = subprocess.run(cmd, capture_output=True, text=True, timeout=3600)
+                except (FileNotFoundError, subprocess.TimeoutExpired):
+                    continue
+                if r.returncode == 0:
+                    ok += rest
+                    rest = []
+                else:
+                    err = (r.stderr or r.stdout).strip()
+                break
+            else:
+                err = "Kein Papierkorb-Werkzeug gefunden (kioclient aus kde-cli-tools oder gio)."
+        self.done.emit(ok, err if rest else "")
+
+
 def restore_from_trash(orig):
     """Zuletzt gelöschte Version von orig aus dem Papierkorb zurückholen. True bei Erfolg."""
     from urllib.parse import unquote
@@ -1483,6 +1972,8 @@ def title_for(path):
         return "Zuletzt verwendet"
     if path == GALLERY:
         return "Katalog"
+    if path == TRASH:
+        return "Papierkorb"
     if path == HOME:
         return "Persönlicher Ordner"
     if path == "/":
@@ -2496,7 +2987,8 @@ def neo_frame(dlg, win, closable=True):
                     p.setRenderHint(QPainter.Antialiasing)
                     p.setPen(QPen(edge, 1))
                     p.setBrush(fill)
-                    p.drawRoundedRect(QRectF(obj.rect()).adjusted(0.5, 0.5, -0.5, -0.5), 8, 8)
+                    rr = max(2, min(16, cfg["cornerRadius"])) if cfg["roundCorners"] else 8
+                    p.drawRoundedRect(QRectF(obj.rect()).adjusted(0.5, 0.5, -0.5, -0.5), rr, rr)
                     p.end()
                 return False
         dlg._surface = _Surface(dlg)
@@ -2509,6 +3001,25 @@ def neo_frame(dlg, win, closable=True):
                     return False
             dlg._blur = _Blur(dlg)
             dlg.installEventFilter(dlg._blur)
+    elif cfg["ownTitlebar"] and cfg["roundCorners"]:
+        dlg.setAttribute(Qt.WA_TranslucentBackground, True)
+        fill2 = QColor(c["window"])
+        edge2 = QColor(c["border"])
+        rad = max(2, min(16, cfg["cornerRadius"]))
+
+        class _Solid(QObject):
+            def eventFilter(self, obj, ev):
+                if ev.type() == QEvent.Paint:
+                    p = QPainter(obj)
+                    p.setRenderHint(QPainter.Antialiasing)
+                    p.setPen(QPen(edge2, 1))
+                    p.setBrush(fill2)
+                    p.drawRoundedRect(QRectF(obj.rect()).adjusted(0.5, 0.5, -0.5, -0.5), rad, rad)
+                    p.end()
+                return False
+        dlg._surface = _Solid(dlg)
+        dlg.installEventFilter(dlg._surface)
+        dlg.setStyleSheet(f"QDialog#{name} {{ background: transparent; }}")
     elif cfg["ownTitlebar"]:
         dlg.setStyleSheet(f"QDialog#{name} {{ border: 1px solid {c['border']}; }}")
 
@@ -2707,6 +3218,8 @@ class Breadcrumb(QWidget):
             return [("Zuletzt verwendet", RECENT)], "document-open-recent"
         if path == GALLERY:
             return [("Katalog", GALLERY)], "folder-pictures"
+        if path == TRASH:
+            return [("Papierkorb", TRASH)], "user-trash"
         m = kiofuse_match(path)
         if m:
             acc = (m.group(1) + m.group(2)).rstrip("/")
@@ -2776,6 +3289,12 @@ class Breadcrumb(QWidget):
         self.stack.setCurrentWidget(self.crumbs)
         if raw.lower() in ("dieser pc", "computer:", "computer:/", "computer:///", "arbeitsplatz"):
             self.navigate.emit(THIS_PC)
+            return
+        if raw.lower().rstrip("/") in ("trash:", "papierkorb"):
+            self.navigate.emit(TRASH)
+            return
+        if raw.lower().rstrip("/") in ("recent:", "zuletzt verwendet"):
+            self.navigate.emit(RECENT)
             return
         if raw.split(":", 1)[0].lower() in NET_SCHEMES and "://" in raw:
             self.navigate_url.emit(raw)
@@ -2899,6 +3418,58 @@ def chevron_rect(rect, depth):
     return QRect(rect.left() + 14 * depth + 1, rect.top(), 13, rect.height())
 
 
+class NeoTabBar(QTabBar):
+    """Tabs mit einstellbarer Breite; bei vielen Tabs werden sie schmaler (wie Windows 11/Browser)."""
+
+    def __init__(self, win):
+        super().__init__()
+        self.win = win
+        self.hover = -1
+        self.setMouseTracking(True)
+
+    def tabSizeHint(self, i):
+        h = super().tabSizeHint(i)
+        cfg = self.win.cfg
+        lo, hi = cfg["tabMinWidth"], max(cfg["tabMinWidth"], cfg["tabMaxWidth"])
+        w = max(lo, min(hi, h.width()))
+        if cfg["tabShrink"] and self.count():
+            strip = self.parentWidget()
+            avail = self.width()
+            if strip is not None:
+                other = sum(c.width() for c in strip.findChildren(QWidget, options=Qt.FindDirectChildrenOnly)
+                            if c is not self and c.isVisible())
+                avail = strip.width() - other - 24
+            w = max(72, min(w, max(200, avail) // self.count()))
+        return QSize(w, max(h.height(), cfg["tabHeight"]))
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        if self.parentWidget() is not None and not getattr(self, "_watching", False):
+            self.parentWidget().installEventFilter(self)
+            self._watching = True
+
+    def eventFilter(self, obj, ev):
+        if ev.type() == QEvent.Resize and obj is self.parentWidget() and self.win.cfg["tabShrink"]:
+            self.updateGeometry()
+        return False
+
+    def minimumTabSizeHint(self, i):
+        return QSize(72 if self.win.cfg["tabShrink"] else self.tabSizeHint(i).width(), super().minimumTabSizeHint(i).height())
+
+
+    def mouseMoveEvent(self, e):
+        i = self.tabAt(e.position().toPoint())
+        if i != self.hover:
+            self.hover = i
+            self.win.update_tab_close()
+        super().mouseMoveEvent(e)
+
+    def leaveEvent(self, e):
+        self.hover = -1
+        self.win.update_tab_close()
+        super().leaveEvent(e)
+
+
 class SidebarTree(QTreeWidget):
     """Navigation: Ordner aus dem Baum lassen sich herausziehen (wie im Windows-Explorer)."""
 
@@ -2938,8 +3509,8 @@ class SidebarDelegate(QStyledItemDelegate):
                 painter.restore()
             return
         depth = item_depth(index)
-        if index.data(TREE_ROLE):
-            # Baum wie im Windows-Explorer: Pfeil links, Einrückung je Ebene
+        if index.data(TREE_ROLE) or index.data(NET_ROLE):
+            # Baum wie im Windows-Explorer: Pfeil links, Einrückung je Ebene (Netzwerkorte schon vor dem Einhängen)
             full = QRect(option.rect)
             option = QStyleOptionViewItem(option)
             option.rect.adjust(14 * depth + 14, 0, 0, 0)
@@ -2949,6 +3520,8 @@ class SidebarDelegate(QStyledItemDelegate):
                 painter.save()
                 painter.setRenderHint(QPainter.Antialiasing)
                 col = QColor(getattr(self.win, "pane_colors", DARK)["textDim"])
+                if index.data(NET_BUSY_ROLE):
+                    col.setAlphaF(col.alphaF() * 0.4)          # wird gerade eingehängt
                 painter.setPen(QPen(col, 1.4, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
                 r = chevron_rect(full, depth)
                 c = QPointF(r.center().x() + 0.5, r.center().y() + 0.5)
@@ -3111,12 +3684,29 @@ class DriveDelegate(QStyledItemDelegate):
         self.win = win
 
     def sizeHint(self, option, index):
-        return QSize(320, 78)
+        return QSize(320, 70 + self.win.cfg["barHeight"])
+
+    def bar_color(self, frac, c):
+        cfg = self.win.cfg
+        dark_bg = QColor(c["text"]).lightness() > 128
+        if frac >= cfg["barFullAt"] / 100:
+            return qcolor(cfg["barFullColor"] or "#e5383b")
+        if cfg["barWarn"] and frac >= cfg["barWarnAt"] / 100:
+            return qcolor(cfg["barWarnColor"] or "#e8912d")
+        mode = cfg["barColor"]
+        if mode == "accent":
+            return QColor(c["accent"])
+        if mode == "win11":
+            return QColor("#26a0da" if dark_bg else "#0067c0")
+        if mode == "custom":
+            return qcolor(cfg["barCustom"] or "#26a0da")
+        return QColor(ACCENTS["silver"][1] if dark_bg else ACCENTS["silver"][2])
 
     def paint(self, p, option, index):
         d = index.data(DRIVE_ROLE)
         if not d:
             return
+        cfg = self.win.cfg
         c = getattr(self.win, "pane_colors", self.win.colors)
         r = option.rect.adjusted(4, 4, -4, -4)
         p.save()
@@ -3136,19 +3726,34 @@ class DriveDelegate(QStyledItemDelegate):
         f = option.font
         p.setFont(f)
         fm = p.fontMetrics()
-        p.drawText(x, r.top() + 8, w, fm.height(), Qt.AlignLeft | Qt.AlignVCenter, fm.elidedText(d["name"], Qt.ElideRight, w))
+        p.drawText(x, r.top() + 6, w, fm.height(), Qt.AlignLeft | Qt.AlignVCenter, fm.elidedText(d["name"], Qt.ElideRight, w))
         total, free = d["total"], d["free"]
         used = max(0, total - free)
         frac = used / total if total else 0
-        bar = QRectF(x, r.top() + 12 + fm.height(), w, 7)
-        p.setPen(Qt.NoPen)
-        p.setBrush(QColor(c["fieldBorder"]))
-        p.drawRoundedRect(bar, 3, 3)
+        bh = cfg["barHeight"]
+        rad = min(cfg["barRadius"], bh / 2)
+        bar = QRectF(x, r.top() + 10 + fm.height(), w, bh)
+        # Hintergrund mit feinem Rahmen wie bei Windows 11
+        bg = qcolor(cfg["barBg"]) if cfg["barBg"] else QColor(c["fieldBorder"])
+        edge = QColor(c["textDim"])
+        edge.setAlphaF(0.35)
+        p.setPen(QPen(edge, 1))
+        p.setBrush(bg)
+        p.drawRoundedRect(bar.adjusted(0.5, 0.5, -0.5, -0.5), rad, rad)
         if frac > 0:
-            dark_bg = QColor(c["text"]).lightness() > 128
-            full = QColor("#e5383b" if frac >= 0.9 else (ACCENTS["silver"][1] if dark_bg else ACCENTS["silver"][2]))
-            p.setBrush(full)
-            p.drawRoundedRect(QRectF(bar.left(), bar.top(), max(7, bar.width() * frac), bar.height()), 3, 3)
+            full = self.bar_color(frac, c)
+            fill = QRectF(bar.left() + 1, bar.top() + 1, max(2.0, (bar.width() - 2) * frac), bar.height() - 2)
+            if cfg["barGradient"]:
+                from PySide6.QtGui import QLinearGradient
+                g = QLinearGradient(fill.topLeft(), fill.topRight())
+                g.setColorAt(0, full.lighter(130))
+                g.setColorAt(1, full)
+                p.setBrush(g)
+            else:
+                p.setBrush(full)
+            p.setPen(Qt.NoPen)
+            fr = max(0.0, rad - 1)
+            p.drawRoundedRect(fill, fr, fr)
         p.setPen(QColor(c["textDim"]))
         small = QFont(f)
         small.setPointSizeF(max(7.0, f.pointSizeF() - 1))
@@ -3193,6 +3798,42 @@ def recent_files(limit=300):
     out = [(p, t) for p, t in found.items() if os.path.exists(p)]
     out.sort(key=lambda e: -e[1])
     return out[:limit]
+
+
+def forget_recent(paths=None):
+    """„Zuletzt verwendet“: einzelne Einträge (paths) oder alles (None) entfernen – die Dateien selbst bleiben."""
+    data = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
+    want = None if paths is None else {os.path.abspath(p) for p in paths}
+    xbel = data / "recently-used.xbel"
+    try:
+        tree = ET.parse(xbel)
+        root = tree.getroot()
+        changed = False
+        for b in list(root.findall("bookmark")):
+            url = QUrl(b.get("href", ""))
+            if want is None or (url.isLocalFile() and os.path.abspath(url.toLocalFile()) in want):
+                root.remove(b)
+                changed = True
+        if changed:
+            tmp = xbel.with_suffix(".xbel.neo-tmp")
+            tree.write(tmp, encoding="UTF-8", xml_declaration=True)
+            os.replace(tmp, xbel)
+    except (OSError, ET.ParseError):
+        pass
+    try:
+        for d in (data / "RecentDocuments").glob("*.desktop"):
+            if want is None:
+                d.unlink()
+                continue
+            for line in d.read_text(errors="replace").splitlines():
+                if line.startswith("URL="):
+                    url = QUrl(line[4:].strip().replace("[$e]", ""))
+                    path = url.toLocalFile() if url.isLocalFile() else os.path.expanduser(line[4:].strip())
+                    if path and os.path.abspath(path) in want:
+                        d.unlink()
+                    break
+    except OSError:
+        pass
 
 
 class WalkJob(QThread):
@@ -3303,12 +3944,56 @@ class ResultsPage(QWidget):
                                                                      self.ex.update_preview()))
         lay.addWidget(self.stack, 1)
         self.icons = QFileIconProvider()
+        self.big = False
         self.job = None
         self.old_jobs = []
         explorer.thumbs.updated.connect(self._thumb)
 
     def view(self):
         return self.stack.currentWidget()
+
+    def set_mode(self, mode, size=112):
+        """Alle Ansichten auch für Suchergebnisse, „Zuletzt verwendet“, Katalog und Papierkorb."""
+        self.big = False
+        g = self.grid
+        row = self.ex.colors.get("row", 28)
+        if mode == "details":
+            self.stack.setCurrentWidget(self.tree)
+            return
+        if mode in ("small", "list"):
+            g.setViewMode(QListView.ListMode)
+            g.setFlow(QListView.LeftToRight if mode == "small" else QListView.TopToBottom)
+            g.setWrapping(True)
+            g.setIconSize(QSize(20, 20))
+            g.setGridSize(QSize(260, row + 2))
+        elif mode in ("tiles", "content"):
+            g.setViewMode(QListView.ListMode)
+            g.setFlow(QListView.LeftToRight if mode == "tiles" else QListView.TopToBottom)
+            g.setWrapping(mode == "tiles")
+            g.setIconSize(QSize(48, 48))
+            g.setGridSize(QSize(300 if mode == "tiles" else max(400, g.viewport().width() - 4), 64))
+        else:
+            s = max(48, min(256, int(size or 112)))
+            g.setViewMode(QListView.IconMode)
+            g.setFlow(QListView.LeftToRight)
+            g.setWrapping(True)
+            g.setIconSize(QSize(s, s))
+            g.setGridSize(QSize(s + max(40, s // 3), s + 52))
+            self.big = s >= 64
+        g.setWordWrap(True)
+        self.stack.setCurrentWidget(g)
+        self._refresh_icons()
+
+    def _use_thumb(self, path):
+        return (self.mode == GALLERY or getattr(self, "big", False)) and self.ex.cfg["thumbnails"] and \
+            path.rsplit(".", 1)[-1].lower() in THUMB_SUFFIXES
+
+    def _refresh_icons(self):
+        for p, it in self.items.items():
+            if self._use_thumb(p):
+                pm = self.ex.thumbs.get(p)
+                if pm:
+                    it.setIcon(QIcon(pm))
 
     def stop(self):
         if self.job:
@@ -3342,9 +4027,18 @@ class ResultsPage(QWidget):
         else:
             self.tree.sortByColumn(0, Qt.AscendingOrder)
         hidden = self.ex.cfg["showHidden"]
+        self.model.setHorizontalHeaderLabels(["Name", "Ursprünglicher Ort", "Gelöscht am", "Größe"] if mode == TRASH
+                                             else ["Name", "Ordner", "Änderungsdatum", "Größe"])
+        if mode == TRASH:
+            self.note.setVisible(False)
+            self.tree.sortByColumn(2, Qt.DescendingOrder)          # zuletzt gelöscht zuerst
+            self.add_trash(trash_entries())
+            self._watch_trash()
+            return
         if mode == RECENT:
             self.note.setText("Zuletzt geöffnete Dateien")
-            self.add([p for p, _t in recent_files()], keep_order=True)
+            if self.ex.cfg["recentTrack"]:
+                self.add([p for p, _t in recent_files()], keep_order=True)
             self.note.setVisible(False)
             return
         if mode == GALLERY:
@@ -3382,7 +4076,7 @@ class ResultsPage(QWidget):
             name.setData(p, PATH_ROLE)
             name.setData((0 if fi.isDir() else 1, fi.fileName().lower()) if not keep_order else i, SORT_ROLE)
             name.setToolTip(p)
-            if self.mode == GALLERY:
+            if self._use_thumb(p):
                 pm = self.ex.thumbs.get(p)
                 name.setIcon(QIcon(pm) if pm else self.icons.icon(fi))
             else:
@@ -3401,9 +4095,67 @@ class ResultsPage(QWidget):
             self.items[p] = name
         self.ex.update_status()
 
+    def add_trash(self, entries):
+        loc = LOCALE
+        for e in entries:
+            p = e["path"]
+            if p in self.items:
+                continue
+            fi = QFileInfo(p)
+            name = QStandardItem(e["name"])
+            name.setData(p, PATH_ROLE)
+            name.setData((0 if fi.isDir() else 1, e["name"].lower()), SORT_ROLE)
+            name.setToolTip(e["orig"] or p)
+            name.setIcon(self.icons.icon(fi))
+            od = os.path.dirname(e["orig"]) if e["orig"] else ""
+            folder = QStandardItem(od.replace(HOME, "~", 1) if od.startswith(HOME) else od)
+            folder.setData(od.lower(), SORT_ROLE)
+            dt = QDateTime.fromString(e["date"], Qt.ISODate)
+            mod = QStandardItem(loc.toString(dt, "dd.MM.yyyy HH:mm") if dt.isValid() else e["date"])
+            mod.setData(dt.toSecsSinceEpoch() if dt.isValid() else 0, SORT_ROLE)
+            size = QStandardItem("" if fi.isDir() else human_size(fi.size()))
+            size.setData(-1 if fi.isDir() else fi.size(), SORT_ROLE)
+            size.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+            row = [name, folder, mod, size]
+            for it in row:
+                it.setEditable(False)
+            self.model.appendRow(row)
+            self.items[p] = name
+        self.ex.update_status()
+
+    def _watch_trash(self):
+        """Papierkörbe beobachten – Änderungen (auch aus Dolphin) erscheinen sofort."""
+        if not hasattr(self, "trash_watch"):
+            self.trash_watch = QFileSystemWatcher(self)
+            self.trash_timer = QTimer(self)
+            self.trash_timer.setSingleShot(True)
+            self.trash_timer.setInterval(300)
+            self.trash_timer.timeout.connect(self._trash_changed)
+            self.trash_watch.directoryChanged.connect(lambda *_: self.trash_timer.start())
+        dirs = [os.path.join(t, "info") for t, _ in all_trash_dirs() if os.path.isdir(os.path.join(t, "info"))]
+        old = self.trash_watch.directories()
+        if old:
+            self.trash_watch.removePaths(old)
+        if dirs:
+            self.trash_watch.addPaths(dirs)
+
+    def _trash_changed(self):
+        if self.mode == TRASH and self.ex.current == TRASH:
+            sel = set(self.selected_paths())
+            self.clear()
+            self.mode = TRASH
+            self.add_trash(trash_entries())
+            if sel:
+                v = self.view()
+                for r in range(self.filter.rowCount()):
+                    idx = self.filter.index(r, 0)
+                    if self.model.item(self.filter.mapToSource(idx).row(), 0).data(PATH_ROLE) in sel:
+                        v.selectionModel().select(idx, QItemSelectionModel.Select | QItemSelectionModel.Rows)
+        self.ex.update_trash_icon_only()
+
     def _thumb(self, path):
         it = self.items.get(path)
-        if it is not None and self.mode == GALLERY:
+        if it is not None and self._use_thumb(path):
             pm = self.ex.thumbs.pixmaps.get(path)
             if pm:
                 it.setIcon(QIcon(pm))
@@ -3434,6 +4186,322 @@ class ResultsPage(QWidget):
             if not os.path.lexists(p):
                 self.items.pop(p, None)
                 self.model.removeRow(r)
+
+
+# ── Zusätzliche Ansichten: Galerie, Spalten, Zeitleiste ────────────────────
+
+class GalleryView(QWidget):
+    """Großes Bild oben, Vorschaubilder als Leiste darunter (Pfeiltasten/Mausrad blättern, Doppelklick öffnet)."""
+
+    def __init__(self, ex):
+        super().__init__()
+        self.ex = ex
+        self.setObjectName("galleryview")
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(0)
+        self.big = PreviewPane()
+        self.big.setObjectName("gallerybig")
+        lay.addWidget(self.big, 1)
+        v = self.list_view = QListView()
+        v.setObjectName("icons")
+        ex._setup_view(v)
+        v.setViewMode(QListView.IconMode)
+        v.setFlow(QListView.LeftToRight)
+        v.setWrapping(False)
+        v.setMovement(QListView.Static)
+        v.setIconSize(QSize(96, 96))
+        v.setGridSize(QSize(124, 132))
+        v.setFixedHeight(150)
+        v.setHorizontalScrollMode(QAbstractItemView.ScrollPerPixel)
+        v.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        v.setTextElideMode(Qt.ElideMiddle)
+        v.selectionModel().currentChanged.connect(lambda *_: self._show_current())
+        v.viewport().installEventFilter(self)
+        lay.addWidget(v)
+
+    def load(self, ex):
+        if ex.current in VIRTUAL or ex.current == THIS_PC:
+            return
+        self.list_view.setRootIndex(ex.details.rootIndex())
+        ex.proxy.thumbnails = ex.cfg["thumbnails"] and (ex.cfg["netThumbnails"] or not is_network(ex.current))
+        QTimer.singleShot(0, self._select_first)
+
+    def _select_first(self):
+        v = self.list_view
+        root = v.rootIndex()
+        if v.currentIndex().isValid() and v.currentIndex().parent() == root:
+            self._show_current()
+            return
+        model = v.model()
+        for r in range(model.rowCount(root)):
+            idx = model.index(r, 0, root)
+            if not self.ex.fs.isDir(self.ex.proxy.mapToSource(idx)):
+                v.setCurrentIndex(idx)
+                return
+        self.big.show_paths([])
+
+    def _show_current(self):
+        idx = self.list_view.currentIndex()
+        if not idx.isValid():
+            self.big.show_paths([])
+            return
+        src = self.ex.proxy.mapToSource(idx)
+        self.big.show_paths([self.ex.fs.filePath(src)], self.ex.fs.fileIcon(src))
+
+    def eventFilter(self, obj, ev):
+        if ev.type() == QEvent.Wheel and not ev.modifiers():
+            v = self.list_view
+            step = -1 if ev.angleDelta().y() > 0 else 1
+            idx = v.currentIndex()
+            nxt = idx.sibling(idx.row() + step, 0) if idx.isValid() else v.model().index(0, 0, v.rootIndex())
+            if nxt.isValid():
+                v.setCurrentIndex(nxt)
+                v.scrollTo(nxt)
+            return True
+        return False
+
+
+class ColumnsView(QColumnView):
+    """Spalten wie im macOS-Finder: jeder Unterordner öffnet sich als neue Spalte rechts daneben."""
+
+    def __init__(self, ex):
+        super().__init__()
+        self.ex = ex
+        self.list_view = self
+        self.setObjectName("columns")
+        self.setModel(ex.proxy)
+        self.setSelectionMode(QAbstractItemView.ExtendedSelection)
+        self.setDragEnabled(True)
+        self.setAcceptDrops(True)
+        self.setDragDropMode(QAbstractItemView.DragDrop)
+        self.setDefaultDropAction(Qt.MoveAction)
+        self.setResizeGripsVisible(True)
+        self.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.customContextMenuRequested.connect(lambda pos: ex.context_menu(self, pos))
+        self.doubleClicked.connect(self._activated)
+        self.info = PreviewPane()
+        self.info.setMinimumWidth(240)
+        self.setPreviewWidget(self.info)
+        self.updatePreviewWidget.connect(self._preview)
+        self.selectionModel().selectionChanged.connect(ex.update_status)
+        self.selectionModel().selectionChanged.connect(ex.update_actions)
+        self.selectionModel().currentChanged.connect(self._follow)
+        self.setColumnWidths([260] * 8)
+
+    def load(self, ex):
+        if ex.current in VIRTUAL or ex.current == THIS_PC:
+            return
+        self.setRootIndex(ex.details.rootIndex())
+
+    def _activated(self, idx):
+        path = self.ex.fs.filePath(self.ex.proxy.mapToSource(idx))
+        if not os.path.isdir(path):
+            open_file(path)
+
+    def _preview(self, idx):
+        src = self.ex.proxy.mapToSource(idx)
+        self.info.show_paths([self.ex.fs.filePath(src)], self.ex.fs.fileIcon(src))
+
+    def _follow(self, idx, _prev=None):
+        """Adressleiste folgt der zuletzt gewählten Spalte (ohne den Ordner zu wechseln)."""
+        if not idx.isValid():
+            return
+        path = self.ex.fs.filePath(self.ex.proxy.mapToSource(idx))
+        folder = path if os.path.isdir(path) else os.path.dirname(path)
+        if folder:
+            self.ex.crumb.set_path(folder)
+
+    def selected_paths(self):
+        seen, out = set(), []
+        for idx in self.selectionModel().selectedIndexes():
+            if idx.column() != 0:
+                continue
+            p = self.ex.fs.filePath(self.ex.proxy.mapToSource(idx))
+            if p and p not in seen:
+                seen.add(p)
+                out.append(p)
+        return out
+
+
+class _TimelineList(QListWidget):
+    def mimeData(self, items):
+        md = QMimeData()
+        md.setUrls([QUrl.fromLocalFile(it.data(PATH_ROLE)) for it in items if it.data(PATH_ROLE)])
+        return md
+
+    def mimeTypes(self):
+        return ["text/uri-list"]
+
+
+class TimelineView(QWidget):
+    """Zeitleiste: Dateien nach Datum gruppiert (Heute, Gestern, Woche, Monate, Jahre) mit großen Vorschaubildern,
+    Überschrift bleibt beim Scrollen oben stehen, rechts eine Sprungleiste."""
+
+    THUMB = 150
+
+    def __init__(self, ex):
+        super().__init__()
+        self.ex = ex
+        self.items = {}
+        self.headers = []
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(0)
+        left = QWidget()
+        ll = QVBoxLayout(left)
+        ll.setContentsMargins(0, 0, 0, 0)
+        ll.setSpacing(0)
+        v = self.list_view = _TimelineList()
+        v.setObjectName("icons")
+        v.setViewMode(QListView.IconMode)
+        v.setResizeMode(QListView.Adjust)
+        v.setMovement(QListView.Static)
+        v.setFlow(QListView.LeftToRight)
+        v.setWrapping(True)
+        v.setSpacing(6)
+        v.setUniformItemSizes(False)
+        v.setIconSize(QSize(self.THUMB, self.THUMB))
+        v.setWordWrap(True)
+        v.setTextElideMode(Qt.ElideMiddle)
+        v.setSelectionMode(QAbstractItemView.ExtendedSelection)
+        v.setDragEnabled(True)
+        v.setDragDropMode(QAbstractItemView.DragOnly)
+        v.setVerticalScrollMode(QAbstractItemView.ScrollPerPixel)
+        v.setContextMenuPolicy(Qt.CustomContextMenu)
+        v.customContextMenuRequested.connect(lambda pos: ex.context_menu(v, pos))
+        v.itemDoubleClicked.connect(self._open)
+        v.itemSelectionChanged.connect(lambda: (ex.update_status(), ex.update_actions(), ex.update_preview()))
+        v.verticalScrollBar().valueChanged.connect(self._sticky)
+        self.sticky = QLabel(v.viewport())
+        self.sticky.setObjectName("timelinehead")
+        self.sticky.setAttribute(Qt.WA_TransparentForMouseEvents)
+        self.sticky.hide()
+        ll.addWidget(v)
+        lay.addWidget(left, 1)
+        j = self.jump = QListWidget()
+        j.setObjectName("timelinejump")
+        j.setFixedWidth(110)
+        j.setFrameShape(QFrame.NoFrame)
+        j.itemClicked.connect(lambda it: self._jump(it.data(Qt.UserRole)))
+        lay.addWidget(j)
+        ex.thumbs.updated.connect(self._thumb)
+
+    def load(self, ex):
+        if ex.current in VIRTUAL or ex.current == THIS_PC:
+            return
+        v = self.list_view
+        v.clear()
+        self.items, self.headers = {}, []
+        self.jump.clear()
+        entries = []
+        try:
+            with os.scandir(ex.current) as it:
+                for e in it:
+                    if (e.name.startswith(".") and not ex.cfg["showHidden"]) or e.is_dir(follow_symlinks=False):
+                        continue
+                    try:
+                        entries.append((e.stat().st_mtime, e.path, e.name))
+                    except OSError:
+                        pass
+        except OSError:
+            pass
+        entries.sort(reverse=True)
+        icons = QFileIconProvider()
+        width = max(400, v.viewport().width() - 24)
+        last = None
+        for mtime, path, name in entries[:5000]:
+            dt = QDateTime.fromSecsSinceEpoch(int(mtime))
+            label = self._label(dt)
+            if label != last:
+                h = QListWidgetItem(label)
+                h.setFlags(Qt.NoItemFlags)
+                f = h.font()
+                f.setBold(True)
+                f.setPointSizeF(f.pointSizeF() * 1.15)
+                h.setFont(f)
+                h.setSizeHint(QSize(width, 38))
+                h.setTextAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+                h.setData(Qt.UserRole + 50, True)
+                v.addItem(h)
+                self.headers.append(h)
+                j = QListWidgetItem(label)
+                j.setData(Qt.UserRole, len(self.headers) - 1)
+                self.jump.addItem(j)
+                last = label
+            it = QListWidgetItem(name)
+            it.setData(PATH_ROLE, path)
+            it.setToolTip(path)
+            it.setSizeHint(QSize(self.THUMB + 24, self.THUMB + 44))
+            pm = ex.thumbs.get(path) if ex.cfg["thumbnails"] and name.rsplit(".", 1)[-1].lower() in THUMB_SUFFIXES else None
+            it.setIcon(QIcon(pm) if pm else icons.icon(QFileInfo(path)))
+            v.addItem(it)
+            self.items[path] = it
+        QTimer.singleShot(0, self._sticky)
+
+    @staticmethod
+    def _label(dt):
+        today = QDate.currentDate()
+        d = dt.date()
+        if d == today:
+            return "Heute"
+        if d == today.addDays(-1):
+            return "Gestern"
+        if d >= today.addDays(-(today.dayOfWeek() - 1)):
+            return "Diese Woche"
+        if d.year() == today.year() and d.month() == today.month():
+            return "Diesen Monat"
+        if d.year() == today.year():
+            return LOCALE.toString(d, "MMMM")
+        return LOCALE.toString(d, "MMMM yyyy")
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        w = max(400, self.list_view.viewport().width() - 24)
+        for h in self.headers:
+            h.setSizeHint(QSize(w, 38))
+        self._sticky()
+
+    def _thumb(self, path):
+        it = self.items.get(path)
+        if it is not None:
+            pm = self.ex.thumbs.pixmaps.get(path)
+            if pm:
+                it.setIcon(QIcon(pm))
+
+    def _open(self, it):
+        p = it.data(PATH_ROLE)
+        if p:
+            self.ex.open_path(p)
+
+    def _jump(self, i):
+        if 0 <= i < len(self.headers):
+            self.list_view.scrollToItem(self.headers[i], QAbstractItemView.PositionAtTop)
+
+    def _sticky(self, *_):
+        """Überschrift der obersten sichtbaren Gruppe oben festhalten."""
+        v = self.list_view
+        cur = None
+        for h in self.headers:
+            if v.visualItemRect(h).top() <= 2:
+                cur = h
+            else:
+                break
+        if cur is None or v.visualItemRect(cur).bottom() > 0:
+            self.sticky.hide()
+            return
+        c = self.ex.pane_colors if hasattr(self.ex, "pane_colors") else self.ex.colors
+        self.sticky.setText("  " + cur.text())
+        self.sticky.setStyleSheet(f"background: {c['base'] if c['base'] != 'transparent' else c['window']}; "
+                                  f"color: {c['text']}; font-weight: bold; padding: 6px 4px;")
+        self.sticky.setGeometry(0, 0, v.viewport().width(), 34)
+        self.sticky.show()
+        self.sticky.raise_()
+        for i in range(self.jump.count()):
+            self.jump.item(i).setSelected(self.headers[self.jump.item(i).data(Qt.UserRole)] is cur)
+
+    def selected_paths(self):
+        return [it.data(PATH_ROLE) for it in self.list_view.selectedItems() if it.data(PATH_ROLE)]
 
 
 class DrivesPage(QWidget):
@@ -3544,6 +4612,7 @@ class DrivesPage(QWidget):
         pattern = pattern.casefold()
         self._fill_folders(pattern)
         for key, (head, lst) in self.lists.items():
+            lst.setGridSize(QSize(330, 76 + self.win.cfg["barHeight"]))
             lst.clear()
             items = [d for d in drives if d["net"] == (key == "net") and pattern in d["name"].casefold()]
             for d in items:
@@ -3616,39 +4685,138 @@ class DrivesPage(QWidget):
 
 # ── Optionen ──────────────────────────────────────────────────────────────────
 
+class ColorButton(QPushButton):
+    """Farbknopf für die Optionen: zeigt die Farbe, öffnet den Farbwähler; leer = Standard."""
+    changed = Signal(str)
+
+    def __init__(self, value="", default_label="Standard", alpha=False):
+        super().__init__()
+        self.value, self.default_label, self.alpha = value, default_label, alpha
+        self.clicked.connect(self._pick)
+        self.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.customContextMenuRequested.connect(lambda _p: self.set_value(""))
+        self.setToolTip("Klicken: Farbe wählen · Rechtsklick: zurück auf Standard")
+        self._update()
+
+    def set_value(self, v):
+        self.value = v or ""
+        self._update()
+        self.changed.emit(self.value)
+
+    def _update(self):
+        if self.value:
+            c = qcolor(self.value)
+            pm = QPixmap(16, 16)
+            pm.fill(Qt.transparent)
+            pp = QPainter(pm)
+            pp.setRenderHint(QPainter.Antialiasing)
+            pp.setPen(QPen(QColor(128, 128, 128), 1))
+            pp.setBrush(c)
+            pp.drawRoundedRect(QRectF(0.5, 0.5, 15, 15), 3, 3)
+            pp.end()
+            self.setIcon(QIcon(pm))
+            self.setText(c.name().upper())
+        else:
+            self.setIcon(QIcon())
+            self.setText(self.default_label)
+
+    def _pick(self):
+        from PySide6.QtWidgets import QColorDialog
+        start = qcolor(self.value) if self.value else QColor("#808080")
+        opts = QColorDialog.ShowAlphaChannel if self.alpha else QColorDialog.ColorDialogOption(0)
+        c = QColorDialog.getColor(start, self, "Farbe wählen", opts)
+        if c.isValid():
+            self.set_value(c.name(QColor.HexArgb) if self.alpha and c.alpha() < 255 else c.name())
+
+
 class OptionsDialog(QDialog):
-    def __init__(self, win):
+    """Optionen wie bei Windows: Änderungen sammeln, dann „Übernehmen“, „OK“ oder „Abbrechen“.
+    Wahlweise Live-Vorschau – „Abbrechen“ stellt dann den alten Stand wieder her."""
+
+    def __init__(self, win, page_name=None):
         super().__init__(win)
         self.win = win
         cfg = win.cfg
+        self.pending = {}
+        self.snapshot = {}
+        self.preview_timer = QTimer(self)
+        self.preview_timer.setSingleShot(True)
+        self.preview_timer.setInterval(150)
+        self.preview_timer.timeout.connect(self.win.apply_settings)
         self.setWindowTitle("Optionen")
-        self.setMinimumWidth(680)
+        self.setMinimumWidth(720)
+        self.resize(760, 640)
         lay = QVBoxLayout(self)
         self.tabs = tabs = QTabWidget()
         lay.addWidget(tabs)
+        get = self.get
 
         def page():
+            area = QScrollArea()
+            area.setWidgetResizable(True)
+            area.setFrameShape(QFrame.NoFrame)
             w = QWidget()
+            w.setObjectName("optpage")
             f = QFormLayout(w)
             f.setContentsMargins(18, 18, 18, 18)
             f.setVerticalSpacing(10)
             f.setHorizontalSpacing(18)
-            return w, f
+            area.setWidget(w)
+            return area, f
 
         def combo(key, items):
             c = QComboBox()
             for value, label in items:
                 c.addItem(label, value)
-            c.setCurrentIndex(max(0, c.findData(cfg[key])))
+            c.setCurrentIndex(max(0, c.findData(get(key))))
             c.currentIndexChanged.connect(lambda _=0, k=key, c=c: self.set(k, c.currentData()))
             return c
 
         def check(key, label):
             c = QCheckBox(label)
-            c.setChecked(cfg[key])
+            c.setChecked(get(key))
             c.toggled.connect(lambda v, k=key: self.set(k, v))
             return c
 
+        def slider(key, lo, hi, suffix=" px", step=1):
+            row = QHBoxLayout()
+            sl = QSlider(Qt.Horizontal)
+            sl.setRange(lo, hi)
+            sl.setSingleStep(step)
+            sl.setPageStep(step * 4)
+            sl.setValue(get(key))
+            lab = QLabel(f"{get(key)}{suffix}")
+            lab.setMinimumWidth(52)
+            sl.valueChanged.connect(lambda v, k=key, l=lab: (l.setText(f"{v}{suffix}"), self.set(k, v)))
+            row.addWidget(sl, 1)
+            row.addWidget(lab)
+            return row
+
+        def spin(key, lo, hi, suffix=" px", step=1):
+            sp = QSpinBox()
+            sp.setRange(lo, hi)
+            sp.setSingleStep(step)
+            sp.setSuffix(suffix)
+            sp.setValue(get(key))
+            sp.setMaximumWidth(140)
+            sp.valueChanged.connect(lambda v, k=key: self.set(k, v))
+            return sp
+
+        def color(key, default_label="Standard", alpha=False):
+            b = ColorButton(get(key), default_label, alpha)
+            b.setMaximumWidth(240)
+            b.changed.connect(lambda v, k=key: self.set(k, v))
+            return b
+
+        def dim(text):
+            lab = QLabel(text)
+            lab.setWordWrap(True)
+            lab.setObjectName("dim")
+            return lab
+
+        self.check, self.combo = check, combo
+
+        # ── Darstellung ──
         w, f = page()
         f.addRow("Design:", combo("theme", [("dark", "Dunkel"), ("light", "Hell"), ("system", "Wie das System")]))
         f.addRow("", check("listsLight", "Helle Listen bei dunklem Design (Seitenleiste, Dateiliste, Vorschau)"))
@@ -3656,53 +4824,85 @@ class OptionsDialog(QDialog):
         f.addRow("Symbole:", combo("iconTheme", [("auto", "Automatisch (Win11, wenn installiert)"), ("system", "Wie das System"),
                                                 ("win11", "Win11"), ("breeze", "Breeze"), ("breeze-dark", "Breeze Dark")]))
         found = [t for t in installed_icon_themes() if t.lower().startswith("win11")]
-        info = QLabel(f"Aktiv: {QIcon.themeName()}   ·   Win11 gefunden: {', '.join(found) if found else 'nein'}")
-        info.setObjectName("dim")
-        f.addRow("", info)
+        f.addRow("", dim(f"Aktiv: {QIcon.themeName()}   ·   Win11 gefunden: {', '.join(found) if found else 'nein'}"))
         f.addRow("", check("neoNavIcons", "Eigene Neo11-Navigationssymbole statt Symbolpaket"))
-        f.addRow("", check("neoMediaIcons", "Audio- und Videodateien mit Neo11-Symbolen (blau, mit Formatkürzel)"))
+        f.addRow("Neo11-Dateisymbole:", check("neoMediaIcons", "Audio und Video (blau, mit Formatkürzel)"))
+        f.addRow("", check("neoImageIcons", "Bilder und Grafiken (türkis, mit Formatkürzel)"))
         f.addRow("Trennlinien:", check("dividers", "Linien unter der Befehlsleiste und neben der Navigation"))
         f.addRow("Titelleiste:", check("ownTitlebar", "Tabs in der Titelleiste wie Windows 11 (nach Neustart)"))
+        f.addRow("Fensterecken:", check("roundCorners", "Abgerundet wie Windows 11 (nach Neustart)"))
+        f.addRow("Eckenradius:", slider("cornerRadius", 2, 16))
         f.addRow("Transparenz:", check("glass", "Durchscheinende Fläche wie NeoNote (nach Neustart)"))
-        op_row = QHBoxLayout()
-        op = QSlider(Qt.Horizontal)
-        op.setRange(40, 100)
-        op.setValue(cfg["glassOpacity"])
-        op_label = QLabel(f"{cfg['glassOpacity']} %")
-        op.valueChanged.connect(lambda v: (op_label.setText(f"{v} %"), self.set("glassOpacity", v)))
-        op_row.addWidget(op, 1)
-        op_row.addWidget(op_label)
-        f.addRow("Deckkraft:", op_row)
+        f.addRow("Deckkraft:", slider("glassOpacity", 40, 100, " %"))
         f.addRow("", check("glassBlur", "Unschärfe dahinter (über XWayland, nach Neustart)"))
         f.addRow("", check("glassMenus", "Kontextmenüs ebenfalls durchscheinend"))
-        fs = QSpinBox()
-        fs.setRange(8, 16)
-        fs.setSuffix(" pt")
-        fs.setValue(cfg["fontSize"])
-        fs.valueChanged.connect(lambda v: self.set("fontSize", v))
-        f.addRow("Schriftgröße:", fs)
+        f.addRow("Schriftgröße:", spin("fontSize", 8, 16, " pt"))
         f.addRow("Zeilenabstand:", combo("density", [("compact", "Kompakt"), ("normal", "Normal"), ("spacious", "Geräumig")]))
+        f.addRow("Scrollbalken:", slider("scrollAlpha", 10, 90, " %"))
+        f.addRow("Breite:", spin("scrollWidth", 3, 16))
+        f.addRow("Breite beim Überfahren:", spin("scrollWidthHover", 3, 20))
+        f.addRow("", check("scrollAlwaysWide", "Immer breit anzeigen"))
         tabs.addTab(w, "Darstellung")
 
+        # ── Leisten: Tabs, Zahnrad, Suchfeld, Adressfeld ──
         w, f = page()
-        gap_row = QHBoxLayout()
-        gap = QSlider(Qt.Horizontal)
-        gap.setRange(0, 48)
-        gap.setValue(cfg["sidebarGap"])
-        gap_label = QLabel(f"{cfg['sidebarGap']} px")
-        gap_label.setMinimumWidth(48)
-        gap.valueChanged.connect(lambda v: (gap_label.setText(f"{v} px"), self.set("sidebarGap", v)))
-        gap_row.addWidget(gap, 1)
-        gap_row.addWidget(gap_label)
-        f.addRow("Abstand zwischen Bereichen:", gap_row)
+        f.addRow("Tabs – Breite min.:", spin("tabMinWidth", 60, 300))
+        f.addRow("Breite max.:", spin("tabMaxWidth", 100, 500))
+        f.addRow("Höhe:", spin("tabHeight", 24, 48))
+        f.addRow("Schriftgröße:", combo("tabFont", [(0, "Wie überall")] + [(n, f"{n} pt") for n in range(8, 15)]))
+        f.addRow("Schließen-✕:", combo("tabClose", [("always", "Immer"), ("hover", "Nur beim Überfahren"),
+                                                     ("active", "Nur beim aktiven Tab")]))
+        f.addRow("", check("tabIcons", "Symbol im Tab anzeigen"))
+        f.addRow("", check("tabShrink", "Bei vielen Tabs schmaler werden (statt zu scrollen)"))
+        f.addRow("Zahnrad (Optionen):", combo("gearPos", [("cmdbar", "Rechts in der Befehlsleiste"),
+                                                          ("title", "In der Titelleiste"), ("status", "Unten in der Statusleiste"),
+                                                          ("off", "Ausblenden")]))
+        f.addRow("Suchfeld – Lupe:", combo("searchIcon", [("neo", "Neo11 (modern)"), ("theme", "Aus dem Symbolpaket"),
+                                                          ("off", "Ausblenden")]))
+        f.addRow("Hintergrund:", color("searchBg", "Ohne (wie bisher)", True))
+        f.addRow("Beim Hineinklicken:", color("searchFocusBg", "Standard", True))
+        f.addRow("Rahmen:", color("searchBorder", "Ohne", True))
+        f.addRow("Eckenradius:", spin("searchRadius", 0, 18))
+        f.addRow("Adressfeld:", check("addrLikeSearch", "Wie das Suchfeld"))
+        f.addRow("Hintergrund:", color("addrBg", "Ohne (wie bisher)", True))
+        f.addRow("Beim Hineinklicken:", color("addrFocusBg", "Standard", True))
+        f.addRow("Rahmen:", color("addrBorder", "Ohne", True))
+        f.addRow("Eckenradius:", spin("addrRadius", 0, 18))
+        f.addRow("", dim("Farbknöpfe: Klick wählt eine Farbe (mit Deckkraft), Rechtsklick setzt auf Standard zurück."))
+        tabs.addTab(w, "Leisten")
+
+        # ── Seitenleiste ──
+        w, f = page()
+        f.addRow("Abstand zwischen Bereichen:", slider("sidebarGap", 0, 48))
+        f.addRow("Abstand oben:", slider("sidebarTop", 0, 48))
+        f.addRow("Abstand links:", slider("sidebarLeft", 0, 32))
+        f.addRow("Abstand unten:", slider("sidebarBottom", 0, 48))
+        f.addRow("Zeilenhöhe:", combo("sidebarRow", [(0, "Wie Zeilenabstand")] + [(n, f"{n} px") for n in range(22, 46, 2)]))
         f.addRow("", check("sidebarLines", "Trennlinien zwischen den Bereichen"))
         f.addRow("Bereiche:", check("showQuick", "Schnellzugriff"))
         f.addRow("", check("showRecent", "Zuletzt verwendet"))
         f.addRow("", check("showGallery", "Katalog (alle Bilder und Videos)"))
         f.addRow("", check("showPC", "Dieser PC"))
         f.addRow("", check("showNetwork", "Netzwerk"))
-        f.addRow("", check("showTrash", "Papierkorb"))
+        f.addRow("", check("showTrash", "Papierkorb (alle Laufwerke)"))
         tabs.addTab(w, "Seitenleiste")
+
+        # ── Dieser PC ──
+        w, f = page()
+        f.addRow("", check("pcFolders", "Persönliche Ordner über den Laufwerken anzeigen"))
+        f.addRow("Speicherbalken – Höhe:", slider("barHeight", 4, 20))
+        f.addRow("Eckenradius:", slider("barRadius", 0, 10))
+        f.addRow("Farbe:", combo("barColor", [("silver", "Silber (Neo11)"), ("accent", "Akzentfarbe"),
+                                               ("win11", "Blau wie Windows 11"), ("custom", "Eigene Farbe")]))
+        f.addRow("Eigene Farbe:", color("barCustom", "#26A0DA"))
+        f.addRow("Fast voll – Farbe:", color("barFullColor", "Rot (Standard)"))
+        f.addRow("Fast voll ab:", slider("barFullAt", 70, 99, " %"))
+        f.addRow("", check("barWarn", "Zwischenstufe „wird knapp“"))
+        f.addRow("Wird knapp – Farbe:", color("barWarnColor", "Orange (Standard)"))
+        f.addRow("Wird knapp ab:", slider("barWarnAt", 50, 95, " %"))
+        f.addRow("Hintergrund:", color("barBg", "Standard", True))
+        f.addRow("", check("barGradient", "Farbverlauf statt Volltonfarbe"))
+        tabs.addTab(w, "Dieser PC")
 
         # Kontextmenü (Rechtsklick)
         w, f = page()
@@ -3710,12 +4910,12 @@ class OptionsDialog(QDialog):
         cw.setRange(180, 520)
         cw.setSingleStep(20)
         cw.setSuffix(" px")
-        cw.setValue(cfg["ctxWidth"])
+        cw.setValue(get("ctxWidth"))
         cw.valueChanged.connect(lambda v: self.set("ctxWidth", v))
         f.addRow("Breite:", cw)
         f.addRow("Stil:", combo("ctxStyle", [("win11", "Windows 11 – kompakt, Symbolleiste oben, „Weitere Optionen“"),
                                              ("classic", "Klassisch – alle Einträge in einer Liste")]))
-        chosen = set(cfg["ctxItems"].split(","))
+        chosen = set(get("ctxItems").split(","))
         boxes = {}
 
         def save_items():
@@ -3731,7 +4931,7 @@ class OptionsDialog(QDialog):
         hint.setWordWrap(True)
         hint.setObjectName("dim")
         f.addRow("", hint)
-        dchosen = set(cfg["dolphinItems"].split(","))
+        dchosen = set(get("dolphinItems").split(","))
         dboxes = {}
 
         def save_ditems():
@@ -3827,58 +5027,164 @@ class OptionsDialog(QDialog):
         f.addRow("", check("serviceMenus", "Aktionen aus KDE-Dienstmenüs anzeigen (wie in Dolphin, unter „Aktionen“)"))
         tabs.addTab(w, "Kontextmenü")
 
+        # ── Verhalten ──
         w, f = page()
         f.addRow("Öffnen mit:", combo("singleClick", [(False, "Doppelklick"), (True, "Einfachklick")]))
-        f.addRow("", check("slowClickRename", "Umbenennen: markiertes Element nach kurzer Pause noch einmal anklicken"))
-        f.addRow("Beim Start:", combo("startMode", [("home", "Persönlichen Ordner öffnen"), ("last", "Tabs vom letzten Mal öffnen")]))
+        f.addRow("Umbenennen:", check("slowClickRename", "Markiertes Element nach kurzer Pause noch einmal anklicken"))
+        f.addRow("", check("renameSelectExt", "Dateiendung mit markieren"))
+        start = combo("startMode", [("pc", "Dieser PC"), ("home", "Persönlicher Ordner"),
+                                    ("recent", "Zuletzt verwendet"), ("last", "Tabs vom letzten Mal"),
+                                    ("custom", "Eigener Ordner …")])
+        f.addRow("Beim Start:", start)
+        folder_row = QHBoxLayout()
+        self.start_folder = QLineEdit(get("startFolder"))
+        self.start_folder.setPlaceholderText("Ordner, z. B. /mnt/Media")
+        self.start_folder.textChanged.connect(lambda t: self.set("startFolder", t.strip()))
+        pick = QPushButton("Durchsuchen …")
+
+        def choose():
+            from PySide6.QtWidgets import QFileDialog
+            d = QFileDialog.getExistingDirectory(self, "Ordner beim Start", self.start_folder.text() or HOME)
+            if d:
+                self.start_folder.setText(d)
+                start.setCurrentIndex(start.findData("custom"))
+        pick.clicked.connect(choose)
+        folder_row.addWidget(self.start_folder, 1)
+        folder_row.addWidget(pick)
+        f.addRow("Eigener Ordner:", folder_row)
+        f.addRow("Neuer Tab öffnet:", combo("newTabMode", [("start", "Wie beim Start"), ("pc", "Dieser PC"),
+                                                         ("home", "Persönlicher Ordner"), ("same", "Aktuellen Ordner")]))
         f.addRow("Anzeige:", check("showExtensions", "Dateinamenerweiterungen anzeigen"))
         f.addRow("", check("showHidden", "Ausgeblendete Elemente anzeigen"))
         f.addRow("", check("foldersFirst", "Ordner vor Dateien anzeigen"))
-        f.addRow("", check("folderViews", "Ansicht für jeden Ordner einzeln merken (wie Windows)"))
         f.addRow("", check("expandToFolder", "Navigationsbereich bis zum geöffneten Ordner erweitern (wie Windows)"))
         f.addRow("", check("personalFolders", "Persönliche Ordner direkt anzeigen (ohne „Start“ und „Schnellzugriff“)"))
         f.addRow("", check("thumbnails", "Vorschaubilder statt Symbolen anzeigen"))
         f.addRow("", check("netThumbnails", "Vorschaubilder auch auf Netzlaufwerken"))
         f.addRow("", check("statusBar", "Statusleiste anzeigen"))
-        f.addRow("", check("pcFolders", "„Dieser PC“: persönliche Ordner über den Laufwerken anzeigen"))
         f.addRow("", check("infoTips", "Infotip beim Drüberfahren (Typ, Größe, Datum)"))
         f.addRow("", check("folderSizes", "Ordnergröße anzeigen (wird im Hintergrund berechnet, nicht auf Netzlaufwerken)"))
-        f.addRow("", check("searchSub", "Suche schließt Unterordner ein"))
-        f.addRow("", check("tabDragOut", "Tab herausziehen öffnet ein eigenes Fenster"))
+        f.addRow("Ansichten:", check("folderViews", "Ansicht für jeden Ordner einzeln merken (Sortierung, Spalten, Gruppen …)"))
+        f.addRow("", check("folderTemplates", "Vorlagen je Ordnertyp (Videos, Bilder, Musik, Dokumente)"))
+        f.addRow("", check("detailsZoom", "Zoomen: Details erst vergrößern, dann zur nächsten Ansicht"))
+        f.addRow("", check("viewGallery", "Ansicht „Galerie“ anbieten"))
+        f.addRow("", check("viewColumns", "Ansicht „Spalten“ anbieten"))
+        f.addRow("", check("viewTimeline", "Ansicht „Zeitleiste“ anbieten"))
+        reset_views = QPushButton("Ansicht aller Ordner zurücksetzen")
+        reset_views.clicked.connect(self._reset_views)
+        f.addRow("", reset_views)
+        f.addRow("Suche:", check("searchSub", "Suche schließt Unterordner ein"))
+        f.addRow("Tabs:", check("tabDragOut", "Tab herausziehen öffnet ein eigenes Fenster"))
         f.addRow("Markieren:", check("checkBoxes", "Kontrollkästchen zum Markieren anzeigen"))
+        f.addRow("Ziehen:", check("dragHint", "Hinweis beim Ziehen („Nach … kopieren / verschieben“)"))
         f.addRow("Löschen:", check("confirmTrash", "Vor dem Verschieben in den Papierkorb nachfragen"))
+        f.addRow("Zuletzt verwendet:", check("recentTrack", "Zuletzt verwendete Dateien anzeigen"))
+        clear_recent = QPushButton("Liste „Zuletzt verwendet“ leeren …")
+        clear_recent.clicked.connect(self.win.clear_recent)
+        f.addRow("", clear_recent)
         tabs.addTab(w, "Verhalten")
 
-        # Kopieren
+        # ── Kopieren ──
         w, f = page()
         f.addRow("Fortschritt:", combo("copyDisplay", [("own", "Eigenes Fenster (Tempo, Restzeit, Pause)"),
                                                        ("system", "KDE-Systemanzeige (Benachrichtigung)")]))
         f.addRow("", check("copyQueue", "Neue Aufträge in die Warteschlange stellen"))
         f.addRow("Prüfen:", check("copyVerify", "Nach dem Kopieren prüfen (Prüfsumme von der Platte)"))
-        note = QLabel("Die KDE-Systemanzeige nutzt kioclient. Prüfen, Pause und Warteschlange gibt es nur im eigenen Fenster.")
-        note.setWordWrap(True)
-        note.setObjectName("dim")
-        f.addRow("", note)
+        f.addRow("", dim("Die KDE-Systemanzeige nutzt kioclient. Prüfen, Pause und Warteschlange gibt es nur im eigenen Fenster."))
         tabs.addTab(w, "Kopieren")
 
-        bb = QDialogButtonBox()
-        reset = bb.addButton("Standard wiederherstellen", QDialogButtonBox.ResetRole)
-        close = bb.addButton("Schließen", QDialogButtonBox.AcceptRole)
+        bottom = QHBoxLayout()
+        self.live = QCheckBox("Änderungen sofort als Vorschau zeigen")
+        self.live.setChecked(cfg["optionsPreview"])
+        self.live.toggled.connect(self._toggle_live)
+        reset = QPushButton("Standard wiederherstellen")
         reset.clicked.connect(self.reset)
-        close.clicked.connect(self.accept)
+        bottom.addWidget(self.live)
+        bottom.addStretch(1)
+        bottom.addWidget(reset)
+        lay.addLayout(bottom)
+        bb = QDialogButtonBox()
+        self.ok_btn = bb.addButton("OK", QDialogButtonBox.AcceptRole)
+        cancel = bb.addButton("Abbrechen", QDialogButtonBox.RejectRole)
+        self.apply_btn = bb.addButton("Übernehmen", QDialogButtonBox.ApplyRole)
+        self.ok_btn.setDefault(True)
+        self.apply_btn.setEnabled(False)
+        self.ok_btn.clicked.connect(self.accept)
+        cancel.clicked.connect(self.reject)
+        self.apply_btn.clicked.connect(self.apply)
         lay.addWidget(bb)
+        if page_name:
+            for i in range(tabs.count()):
+                if tabs.tabText(i) == page_name:
+                    tabs.setCurrentIndex(i)
         self.setObjectName("optionsdlg")
         neo_frame(self, win)
 
+    # Werte: was im Dialog eingestellt, aber noch nicht übernommen ist, hat Vorrang
+    def get(self, key):
+        return self.pending[key] if key in self.pending else self.win.cfg[key]
+
     def set(self, key, value):
-        self.win.cfg[key] = value
+        cfg = self.win.cfg
+        if key not in self.pending and cfg[key] == value:
+            return
+        self.pending[key] = value
+        self.apply_btn.setEnabled(True)
+        if self.live.isChecked():
+            self.snapshot.setdefault(key, cfg[key])
+            cfg[key] = value
+            self.preview_timer.start()
+
+    def _toggle_live(self, on):
+        self.win.cfg["optionsPreview"] = on
+        if on and self.pending:
+            for k, v in self.pending.items():
+                self.snapshot.setdefault(k, self.win.cfg[k])
+                self.win.cfg[k] = v
+            self.preview_timer.start()
+
+    def apply(self):
+        self.preview_timer.stop()
+        if not self.pending and not self.snapshot:
+            return
+        for k, v in self.pending.items():
+            self.win.cfg[k] = v
+        self.pending.clear()
+        self.snapshot.clear()
+        self.apply_btn.setEnabled(False)
         self.win.apply_settings()
 
+    def accept(self):
+        self.apply()
+        super().accept()
+
+    def reject(self):
+        self.preview_timer.stop()
+        if self.snapshot:
+            for k, v in self.snapshot.items():
+                self.win.cfg[k] = v
+            self.snapshot.clear()
+            self.win.apply_settings()
+        self.pending.clear()
+        super().reject()
+
+    def _reset_views(self):
+        if QMessageBox.question(self, "Ansichten zurücksetzen",
+                                "Die gemerkten Ansichten aller Ordner löschen? Alle Ordner zeigen danach die Standardansicht.",
+                                QMessageBox.Yes | QMessageBox.No, QMessageBox.No) == QMessageBox.Yes:
+            self.win.reset_all_folder_views()
+
     def reset(self):
+        if QMessageBox.question(self, "Standard wiederherstellen", "Alle Optionen auf die Vorgaben zurücksetzen?",
+                                QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+            return
+        self.pending.clear()
+        self.snapshot.clear()
         self.win.cfg.reset()
         self.win.apply_settings()
-        self.accept()
-        QTimer.singleShot(0, self.win.show_options)
+        idx = self.tabs.currentIndex()
+        super().accept()
+        QTimer.singleShot(0, lambda: self.win.show_options(self.tabs.tabText(idx)))
 
 
 class LoginDialog(QDialog):
@@ -4129,8 +5435,27 @@ class FrameOverlay(QWidget):
             self.raise_()
         return False
 
+    radius = 0
+
     def paintEvent(self, _e):
         p = QPainter(self)
+        r = self.radius
+        if r > 0:
+            # Runde Ecken: außerhalb des abgerundeten Rechtecks die Pixel des Fensters löschen (Fenster ist
+            # durchsichtig angelegt), dann den Rand weich gezeichnet darüber
+            from PySide6.QtGui import QPainterPath
+            p.setRenderHint(QPainter.Antialiasing)
+            outer = QPainterPath()
+            outer.addRect(QRectF(self.rect()))
+            inner = QPainterPath()
+            inner.addRoundedRect(QRectF(self.rect()), r, r)
+            p.setCompositionMode(QPainter.CompositionMode_Clear)
+            p.fillPath(outer.subtracted(inner), Qt.transparent)
+            p.setCompositionMode(QPainter.CompositionMode_SourceOver)
+            p.setPen(QPen(self.color, 1))
+            p.setBrush(Qt.NoBrush)
+            p.drawRoundedRect(QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5), r - 0.5, r - 0.5)
+            return
         p.setPen(QPen(self.color, 1))
         p.setBrush(Qt.NoBrush)
         p.drawRect(self.rect().adjusted(0, 0, -1, -1))
@@ -4160,7 +5485,9 @@ class Explorer(QMainWindow):
         self.frameless = self.cfg["ownTitlebar"]
         if self.frameless:
             self.setWindowFlag(Qt.FramelessWindowHint, True)
-        if self.glass:
+        # Runde Ecken wie Windows 11: rahmenloses Fenster durchsichtig anlegen, Ecken selbst ausschneiden
+        self.corner = max(2, min(16, self.cfg["cornerRadius"])) if (self.frameless and self.cfg["roundCorners"]) else 0
+        if self.glass or self.corner:
             self.setAttribute(Qt.WA_TranslucentBackground, True)
         self.view_mode = "details"
         self.icon_size = 112
@@ -4198,6 +5525,8 @@ class Explorer(QMainWindow):
         central.setObjectName("central")
         self.setCentralWidget(central)
         self.frame_overlay = FrameOverlay(self) if self.frameless else None
+        if self.frame_overlay is not None:
+            self.frame_overlay.radius = self.corner
         root = QVBoxLayout(central)
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
@@ -4248,12 +5577,93 @@ class Explorer(QMainWindow):
         elif self.cfg["startMode"] == "last":
             paths = [p for p in self.cfg.list("tabs") if p == THIS_PC or p in VIRTUAL or os.path.isdir(p)]
         self.tabbar.blockSignals(True)
-        for p in paths or [HOME]:
+        for p in paths or [self.start_location()]:
             self.add_tab(p, activate=False)
         idx = self.settings.value("currentTab", 0, int) if not start_path and len(paths) > 1 else 0
         self.tabbar.setCurrentIndex(min(max(idx, 0), self.tabbar.count() - 1))
         self.tabbar.blockSignals(False)
         self.load_tab(self.tabbar.currentIndex())
+
+    def start_location(self):
+        """Ort beim Start (Optionen ▸ Verhalten ▸ „Beim Start“)."""
+        mode = self.cfg["startMode"]
+        if mode == "pc":
+            return THIS_PC
+        if mode == "recent":
+            return RECENT if self.cfg["recentTrack"] else HOME
+        if mode == "custom":
+            p = os.path.expanduser(self.cfg["startFolder"] or "")
+            return p if p and os.path.isdir(p) else THIS_PC
+        return HOME
+
+    def new_tab_path(self):
+        mode = self.cfg["newTabMode"]
+        if mode == "pc":
+            return THIS_PC
+        if mode == "home":
+            return HOME
+        if mode == "same":
+            return getattr(self, "current", HOME) or HOME
+        return HOME if self.cfg["startMode"] == "last" else self.start_location()
+
+    def new_tab(self):
+        self.add_tab(self.new_tab_path())
+
+    def place_gear(self):
+        """Zahnrad für die Optionen – Ort wählbar (Befehlsleiste, Titelleiste, Statusleiste) oder aus."""
+        if not hasattr(self, "gear"):
+            self.gear = QToolButton()
+            self.gear.setObjectName("gear")
+            self.gear.setToolTip("Optionen (Strg+,) · Rechtsklick: Seite wählen")
+            self.gear.setAutoRaise(True)
+            self.gear.setIcon(neo_gear_icon(QColor(self.colors["text"])))
+            self.gear.setIconSize(QSize(16, 16))
+            self.gear.clicked.connect(lambda: self.show_options())
+            self.gear.setContextMenuPolicy(Qt.CustomContextMenu)
+
+            def menu(pos):
+                m = QMenu(self)
+                for name in ("Darstellung", "Leisten", "Seitenleiste", "Dieser PC", "Kontextmenü", "Verhalten", "Kopieren"):
+                    m.addAction(name, lambda n=name: self.show_options(n))
+                m.exec(self.gear.mapToGlobal(pos))
+            self.gear.customContextMenuRequested.connect(menu)
+        self.gear.setIcon(neo_gear_icon(QColor(self.colors["textDim" if self.cfg["gearPos"] == "status" else "text"])))
+        pos = self.cfg["gearPos"]
+        if pos == "title" and not getattr(self, "frameless", False):
+            pos = "cmdbar"
+        targets = {"cmdbar": getattr(self, "cmd_layout", None), "title": getattr(self, "title_layout", None),
+                   "status": getattr(self, "status_layout", None)}
+        lay = targets.get(pos)
+        if lay is None:
+            self.gear.setParent(None)
+            self.gear.hide()
+            return
+        if self.gear.parent() is not lay.parentWidget() or getattr(self, "_gear_pos", None) != pos:
+            old = self.gear.parentWidget()
+            if old is not None and old.layout() is not None:
+                old.layout().removeWidget(self.gear)
+            if pos == "cmdbar":
+                lay.addWidget(self.gear)
+            elif pos == "title":
+                lay.insertWidget(lay.count() - 3, self.gear, 0, Qt.AlignVCenter)
+            else:
+                lay.insertWidget(lay.count() - 2 if lay.count() > 2 else lay.count(), self.gear)
+            self._gear_pos = pos
+        self.gear.show()
+
+    def update_search_icon(self):
+        mode = self.cfg["searchIcon"]
+        act = getattr(self, "search_icon_action", None)
+        if act is None:
+            return
+        if mode == "off":
+            act.setVisible(False)
+            return
+        act.setVisible(True)
+        if mode == "theme":
+            act.setIcon(theme_icon("edit-find", "system-search"))
+        else:
+            act.setIcon(neo_search_icon(QColor(self.colors["textDim"])))
 
     # ── Aufbau ──
     def _ic(self, obj, names):
@@ -4296,7 +5706,7 @@ class Explorer(QMainWindow):
         lay = QHBoxLayout(w)
         lay.setContentsMargins(6, 0, 6, 0)
         lay.setSpacing(2)
-        self.tabbar = QTabBar()
+        self.tabbar = NeoTabBar(self)
         self.tabbar.setObjectName("tabs")
         self.tabbar.setDocumentMode(True)
         self.tabbar.setMovable(True)
@@ -4306,14 +5716,15 @@ class Explorer(QMainWindow):
         self.tabbar.setDrawBase(False)
         self.tabbar.setIconSize(QSize(16, 16))
         self.tabbar.currentChanged.connect(self.load_tab)
-        self.tabbar.tabBarDoubleClicked.connect(lambda i: self.add_tab(HOME) if i < 0 else None)
+        self.tabbar.tabBarDoubleClicked.connect(lambda i: self.new_tab() if i < 0 else None)
         self.tabbar.installEventFilter(self)
         lay.addWidget(self.tabbar)
-        plus = self._button("tab-new|list-add", tip="Neuer Tab (Strg+T)", slot=lambda: self.add_tab(HOME))
+        plus = self._button("tab-new|list-add", tip="Neuer Tab (Strg+T)", slot=self.new_tab)
         plus.setObjectName("newtab")
         lay.addWidget(plus)
         lay.addStretch(1)
         self.tabstrip = w
+        self.title_layout = lay
         if self.frameless:
             lay.setContentsMargins(6, 0, 0, 0)
             w.installEventFilter(self)
@@ -4346,7 +5757,7 @@ class Explorer(QMainWindow):
             if getattr(self, "frame_overlay", None):       # nur den Rand umschalten – nichts neu aufbauen
                 self.frame_overlay.setVisible(not (maxed or self.isFullScreen()))
             if self.glass and self.cfg["glassBlur"]:
-                QTimer.singleShot(60, lambda: set_kde_blur(self, True))
+                QTimer.singleShot(60, lambda: set_kde_blur(self, True, 0 if self.isMaximized() else self.corner))
 
     def _resize_edges(self, gpos):
         """Ränder eines rahmenlosen Fensters zum Ziehen der Größe (6 px)."""
@@ -4387,7 +5798,7 @@ class Explorer(QMainWindow):
         self.search.setObjectName("search")
         self.search.setPlaceholderText("Durchsuchen")
         self.search.setClearButtonEnabled(True)
-        self._ic(self.search.addAction(QIcon(), QLineEdit.LeadingPosition), "edit-find")
+        self.search_icon_action = self.search.addAction(QIcon(), QLineEdit.LeadingPosition)
         self.search.setFixedWidth(260)
         self.search.setFixedHeight(34)
         self.search.textChanged.connect(self.on_search)
@@ -4422,7 +5833,7 @@ class Explorer(QMainWindow):
         self.group_menu = sort_menu.addMenu("Gruppieren nach")
         self.group_actions = {}
         for key, label in GROUPS:
-            self.group_actions[key] = self._act(self.group_menu, None, label, lambda k=key: self.set_option("groupBy", k), True)
+            self.group_actions[key] = self._act(self.group_menu, None, label, lambda k=key: self.set_group(k), True)
         sort_menu.addSeparator()
         self.act_asc = self._act(sort_menu, None, "Aufsteigend", lambda: self.sort_by(None, Qt.AscendingOrder), True)
         self.act_desc = self._act(sort_menu, None, "Absteigend", lambda: self.sort_by(None, Qt.DescendingOrder), True)
@@ -4438,6 +5849,21 @@ class Explorer(QMainWindow):
             self.view_actions[key] = self._act(view_menu, icon, f"{label}\tStrg+Umschalt+{n}",
                                                lambda k=key: self.set_view_mode(k), True)
         view_menu.addSeparator()
+        for key, label, icon, keys in (("gallery", "Galerie", "view-preview|image-x-generic", "Strg+Umschalt+9"),
+                                       ("columns", "Spalten", "view-list-tree|view-split-left-right", "Strg+Umschalt+0"),
+                                       ("timeline", "Zeitleiste", "view-calendar|office-calendar", "Strg+Alt+T")):
+            self.view_actions[key] = self._act(view_menu, icon, f"{label}\t{keys}", lambda k=key: self.set_view_mode(k), True)
+        view_menu.aboutToShow.connect(lambda: [self.view_actions[k].setVisible(self.cfg["view" + k.capitalize()])
+                                               for k in ("gallery", "columns", "timeline")])
+        view_menu.addSeparator()
+        kind_menu = view_menu.addMenu("Ordner optimieren für")
+        self.kind_actions = {}
+        for key, label in self.FOLDER_KINDS:
+            self.kind_actions[key] = self._act(kind_menu, None, label, lambda k=key: self.set_folder_kind(k), True)
+        kind_menu.aboutToShow.connect(lambda: [a.setChecked(k == (getattr(self, "_folder_kind", None) or "general"))
+                                               for k, a in self.kind_actions.items()])
+        self._act(view_menu, None, "Ansicht auf Unterordner anwenden", self.apply_to_subfolders)
+        self._act(view_menu, None, "Ansicht dieses Ordners zurücksetzen", self.reset_folder_view)
         self._act(view_menu, None, "Diese Ansicht für alle Ordner übernehmen", self.view_for_all_folders)
         self.act_compact = self._act(view_menu, None, "Kompakte Ansicht",
                                      lambda: self.set_option("density", "normal" if self.cfg["density"] == "compact" else "compact"), True)
@@ -4470,6 +5896,7 @@ class Explorer(QMainWindow):
                                         lambda: self.toggle_option("previewPane"), text_beside=True)
         self.btn_preview.setCheckable(True)
         lay.addWidget(self.btn_preview)
+        self.cmd_layout = lay
         return w
 
     def _sep(self):
@@ -4703,13 +6130,13 @@ class Explorer(QMainWindow):
                     ("Bilder", loc(QStandardPaths.PicturesLocation), "neo11-nav-pictures|folder-pictures"),
                     ("Musik", loc(QStandardPaths.MusicLocation), "neo11-nav-music|folder-music"),
                     ("Videos", loc(QStandardPaths.MoviesLocation), "neo11-nav-videos|folder-videos")]
-        if cfg["showRecent"]:
+        if cfg["showRecent"] and cfg["recentTrack"]:
             self._sidebar_item(sb, "Zuletzt verwendet", RECENT, "neo11-nav-recent|document-open-recent|folder-recent",
                                "Zuletzt geöffnete Dateien")
         if cfg["showGallery"]:
             self._sidebar_item(sb, "Katalog", GALLERY, "neo11-nav-gallery|folder-pictures|image-x-generic",
                                "Alle Bilder und Videos")
-        if cfg["showRecent"] or cfg["showGallery"]:
+        if (cfg["showRecent"] and cfg["recentTrack"]) or cfg["showGallery"]:
             self._sidebar_spacer()
         if cfg["personalFolders"]:
             # Wie im Windows-Explorer: die persönlichen Ordner direkt oben, darunter angeheftete Ordner
@@ -4776,7 +6203,8 @@ class Explorer(QMainWindow):
             add.setForeground(0, QColor(getattr(self, "pane_colors", DARK)["textDim"]))
         if cfg["showTrash"]:
             self._sidebar_spacer()
-            self._sidebar_item(sb, "Papierkorb", TRASH_FILES, "user-trash")
+            self._trash_item = self._sidebar_item(sb, "Papierkorb", TRASH, "user-trash" if trash_is_empty()
+                                                  else "user-trash-full|user-trash", "Papierkorb (alle Laufwerke)")
         for i in range(sb.topLevelItemCount()):
             it = sb.topLevelItem(i)
             if it.data(0, HEADER_ROLE):
@@ -4834,9 +6262,11 @@ class Explorer(QMainWindow):
             m.addAction(theme_icon("window-new"), "In neuem Fenster öffnen", lambda: self.new_window(path))
             if item.data(0, PIN_ROLE):
                 m.addAction(theme_icon("window-unpin"), "Vom Schnellzugriff lösen", lambda: self.unpin(path))
-            if path == TRASH_FILES:
+            if path in (TRASH_FILES, TRASH):
                 m.addAction(theme_icon("trash-empty"), "Papierkorb leeren", self.empty_trash)
-            real = isinstance(path, str) and path not in (THIS_PC, TRASH_FILES) and path not in VIRTUAL \
+            if path == RECENT:
+                m.addAction(theme_icon("edit-clear-history", "edit-clear"), "Liste leeren …", self.clear_recent)
+            real = isinstance(path, str) and path not in (THIS_PC, TRASH_FILES, TRASH) and path not in VIRTUAL \
                 and os.path.isdir(path)
             if real:
                 # Wie in der Dateiliste: Ausschneiden, Kopieren, Einfügen …
@@ -4919,6 +6349,12 @@ class Explorer(QMainWindow):
             hdr.setSectionHidden(c, c not in shown)
         hdr.setContextMenuPolicy(Qt.CustomContextMenu)
         hdr.customContextMenuRequested.connect(self._header_menu)
+        self._header_timer = QTimer(self)
+        self._header_timer.setSingleShot(True)
+        self._header_timer.setInterval(600)
+        self._header_timer.timeout.connect(self.save_folder_state)
+        hdr.sectionResized.connect(self._header_changed)
+        hdr.sectionMoved.connect(self._header_changed)
         hdr.sortIndicatorChanged.connect(self._sort_changed)
         sort_col = self.settings.value("sortColumn", COL_NAME, int)
         sort_order = Qt.SortOrder(self.settings.value("sortOrder", 0, int))
@@ -4936,6 +6372,9 @@ class Explorer(QMainWindow):
         self.icons.setTextElideMode(Qt.ElideRight)
         self.views.addWidget(self.details)
         self.views.addWidget(self.icons)
+        self._global_header = hdr.saveState()
+        self.details_zoom = 0
+        self._special = {}
 
     def _header_menu(self, pos):
         hdr = self.details.header()
@@ -4943,6 +6382,7 @@ class Explorer(QMainWindow):
         def toggle(c, v):
             hdr.setSectionHidden(c, not v)
             self.cfg["extraCols"] = ",".join(str(x) for x in EXTRA_COLS if not hdr.isSectionHidden(x))
+            self.save_folder_state()
         for col in (COL_DATE, COL_TYPE, COL_SIZE, None, *EXTRA_COLS):
             if col is None:
                 m.addSeparator()
@@ -4963,6 +6403,7 @@ class Explorer(QMainWindow):
         self.statusw.setObjectName("statusbar")
         self.statusw.setAttribute(Qt.WA_StyledBackground, True)
         lay = QHBoxLayout(self.statusw)
+        self.status_layout = lay
         lay.setContentsMargins(12, 2, 8, 4)
         self.status = QLabel()
         lay.addWidget(self.status)
@@ -5019,7 +6460,7 @@ class Explorer(QMainWindow):
         sc("Alt+P", lambda: self.toggle_option("previewPane"))
         sc("Alt+Return", self.properties)
         sc("Ctrl+N", lambda: self.new_window(self.current))
-        sc("Ctrl+T", lambda: self.add_tab(HOME))
+        sc("Ctrl+T", self.new_tab)
         sc("Ctrl+W", lambda: self.close_tab(self.tabbar.currentIndex()))
         sc("Ctrl+Tab", lambda: self.tabbar.setCurrentIndex((self.tabbar.currentIndex() + 1) % self.tabbar.count()))
         sc("Ctrl+Shift+Tab", lambda: self.tabbar.setCurrentIndex((self.tabbar.currentIndex() - 1) % self.tabbar.count()))
@@ -5028,6 +6469,8 @@ class Explorer(QMainWindow):
         sc("F4", self.crumb.start_edit)
         for n, mode in enumerate(VIEW_SHORTCUT_MODES, 1):
             sc(f"Ctrl+Shift+{n}", lambda m=mode: self.set_view_mode(m))
+        for keys, mode in (("Ctrl+Shift+9", "gallery"), ("Ctrl+Shift+0", "columns"), ("Ctrl+Alt+T", "timeline")):
+            sc(keys, lambda m=mode: self.set_view_mode(m))
         for n in range(1, 10):
             sc(f"Ctrl+{n}", lambda n=n: self.tabbar.setCurrentIndex(
                 self.tabbar.count() - 1 if n == 9 else min(n, self.tabbar.count()) - 1))
@@ -5048,18 +6491,23 @@ class Explorer(QMainWindow):
         else:
             c.update(accent=accent, accentStrong=on_light, sel=hex_rgba(accent, 0.15 if light else 0.24))
         row, self.side_row = ROW_HEIGHTS.get(cfg["density"], ROW_HEIGHTS["normal"])
+        if cfg["sidebarRow"]:
+            self.side_row = cfg["sidebarRow"]
         c.update(row=row, font=cfg["fontSize"], ctxw=cfg["ctxWidth"])
         c.update(mainwin=c["window"], central=c["window"], statusbg=c["window"], tabsel=c["bar"],
                  topfield=c["field"], topborder=c["fieldBorder"],
                  divider=c["border"] if cfg["dividers"] else "transparent",
                  cborder="none")
+        c.update(style_extras(cfg, light, c["font"]))
         if getattr(self, "frame_overlay", None):
             self.frame_overlay.color = QColor(c["border"])
             self.frame_overlay.update()
         ICON_PREFS["neoNav"] = cfg["neoNavIcons"]
-        if ICON_PREFS.get("neoMedia") != cfg["neoMediaIcons"]:
+        if ICON_PREFS.get("neoMedia") != cfg["neoMediaIcons"] or ICON_PREFS.get("neoImage") != cfg["neoImageIcons"]:
             ICON_PREFS["neoMedia"] = cfg["neoMediaIcons"]
-            NEO_MEDIA.set_theme("Neo11-Silber" if cfg["neoMediaIcons"] and icon_theme_installed("Neo11-Silber") else None)
+            ICON_PREFS["neoImage"] = cfg["neoImageIcons"]
+            on = cfg["neoMediaIcons"] or cfg["neoImageIcons"]
+            NEO_MEDIA.set_theme("Neo11-Silber" if on and icon_theme_installed("Neo11-Silber") else None)
             if hasattr(self, "icon_provider"):
                 self.icon_provider.cache.clear()
                 self.fs.setIconProvider(self.icon_provider)
@@ -5074,6 +6522,7 @@ class Explorer(QMainWindow):
                      fieldFocus="rgba(255,255,255,0.55)" if light else "rgba(255,255,255,0.08)")
             if cfg["glassMenus"]:
                 c.update(menu=hex_rgba(c["menu"], min(1.0, a + 0.08)))
+        c.update(field_styles(cfg, c))
         app = QApplication.instance()
         app.setPalette(make_palette(c, light))
         app.setStyleSheet(STYLE % c)
@@ -5090,6 +6539,8 @@ class Explorer(QMainWindow):
                       statusbg=lc["window"], tabsel=lc["bar"], cborder="none",
                       topfield=lc["field"], topborder=lc["fieldBorder"],
                       divider=lc["border"] if cfg["dividers"] else "transparent")
+            lc.update(style_extras(cfg, True, cfg["fontSize"]))
+            lc.update(field_styles(cfg, lc))
         else:
             lc = c
         self.pane_colors = lc
@@ -5149,11 +6600,21 @@ class Explorer(QMainWindow):
         self.act_compact.setChecked(cfg["density"] == "compact")
         self.details.setIconSize(QSize(18, 18) if row < 26 else QSize(20, 20) if row < 32 else QSize(24, 24))
         if getattr(self, "current", None) and self.current != THIS_PC:
-            self.apply_folder_view(self.current)
+            self.apply_folder_view(self._state_path() if self._results_shown() else self.current)
         else:
             self.set_view_mode(cfg["viewMode"], save=False)
         self.fill_sidebar()
         self.sidebar.doItemsLayout()
+        if hasattr(self, "tabbar"):
+            for i in range(self.tabbar.count()):
+                st = self.tab_states.get(self.tabbar.tabData(i))
+                if st:
+                    self.tabbar.setTabIcon(i, self._tab_icon(st["path"]))
+            self.update_tab_close()
+            self.tabbar.updateGeometry()
+            self.tabbar.adjustSize()
+        self.place_gear()
+        self.update_search_icon()
         if not initial and getattr(self, "current", None) == THIS_PC:
             self.drives.fill()
         if not initial:
@@ -5168,11 +6629,16 @@ class Explorer(QMainWindow):
     def toggle_option(self, key):
         self.set_option(key, not self.cfg[key])
 
-    def show_options(self):
-        OptionsDialog(self).exec()
+    def show_options(self, page_name=None):
+        OptionsDialog(self, page_name if isinstance(page_name, str) else None).exec()
 
     # ── Tabs ──
     def _tab_icon(self, path):
+        if not self.cfg["tabIcons"]:
+            return QIcon()
+        return self._tab_icon_raw(path)
+
+    def _tab_icon_raw(self, path):
         if path == THIS_PC:
             return theme_icon("computer", "drive-harddisk")
         if path == RECENT:
@@ -5181,7 +6647,7 @@ class Explorer(QMainWindow):
             return theme_icon("neo11-nav-gallery", "folder-pictures", "image-x-generic")
         if path == HOME:
             return theme_icon("user-home", "folder")
-        if path == TRASH_FILES:
+        if path in (TRASH_FILES, TRASH):
             return theme_icon("user-trash", "folder")
         if is_network(path):
             return theme_icon("folder-network", "folder")
@@ -5200,10 +6666,23 @@ class Explorer(QMainWindow):
         close.setAutoRaise(True)
         close.setToolTip("Tab schließen (Strg+W)")
         close.clicked.connect(lambda _=False, b=close: self._close_button(b))
+        sp = close.sizePolicy()
+        sp.setRetainSizeWhenHidden(True)
+        close.setSizePolicy(sp)
         self.tabbar.setTabButton(i, QTabBar.RightSide, close)
         if activate:
             self.tabbar.setCurrentIndex(i)
+        self.update_tab_close()
         return i
+
+    def update_tab_close(self):
+        mode = self.cfg["tabClose"]
+        cur = self.tabbar.currentIndex()
+        hov = getattr(self.tabbar, "hover", -1)
+        for i in range(self.tabbar.count()):
+            b = self.tabbar.tabButton(i, QTabBar.RightSide)
+            if b is not None:
+                b.setVisible(mode == "always" or (mode == "active" and i == cur) or (mode == "hover" and i in (hov, cur)))
 
     def _tab_index(self, tid):
         for i in range(self.tabbar.count()):
@@ -5232,6 +6711,7 @@ class Explorer(QMainWindow):
     def load_tab(self, i):
         if i < 0:
             return
+        self.update_tab_close()
         st = self.tab_states.get(self.tabbar.tabData(i))
         if not st:
             return
@@ -5248,7 +6728,16 @@ class Explorer(QMainWindow):
 
     # ── Navigation ──
     def view(self):
-        return self.views.currentWidget()
+        w = self.views.currentWidget()
+        return getattr(w, "list_view", w)
+
+    def special_view(self, mode):
+        w = self._special.get(mode)
+        if w is None:
+            w = {"gallery": GalleryView, "columns": ColumnsView, "timeline": TimelineView}[mode](self)
+            self._special[mode] = w
+            self.views.addWidget(w)
+        return w
 
     def navigate(self, path, add=True):
         if path != THIS_PC and path not in VIRTUAL:
@@ -5279,6 +6768,7 @@ class Explorer(QMainWindow):
         if path in VIRTUAL:
             self.results.start(path, self.gallery_roots() if path == GALLERY else None)
             self.views.setCurrentWidget(self.results)
+            self.apply_folder_view(path)
             self.crumb.set_path(path)
             title = title_for(path)
             self.setWindowTitle(f"{title} – {APP_NAME}")
@@ -5316,6 +6806,8 @@ class Explorer(QMainWindow):
         idx = self.proxy.mapFromSource(src)
         self.details.setRootIndex(idx)
         self.icons.setRootIndex(idx)
+        if self.view_mode in self.SPECIAL_VIEWS:
+            self.views.currentWidget().load(self)
         self.crumb.set_path(path)
         title = title_for(path)
         self.setWindowTitle(f"{title} – {APP_NAME}")
@@ -5420,6 +6912,7 @@ class Explorer(QMainWindow):
             self.search_origin = self.views.currentWidget()
         self.results.start("search", [self.current], text)
         self.views.setCurrentWidget(self.results)
+        self.apply_folder_view("search:")
         self._update_zoom_visibility()
         self.update_status()
 
@@ -5428,6 +6921,8 @@ class Explorer(QMainWindow):
         if self.search_origin is not None:
             self.views.setCurrentWidget(self.search_origin)
             self.search_origin = None
+            if self.current not in VIRTUAL and self.current != THIS_PC:
+                self.apply_folder_view(self.current)
             self._update_zoom_visibility()
 
     def gallery_roots(self):
@@ -5448,6 +6943,23 @@ class Explorer(QMainWindow):
         sel = self.results.selected_paths()
         m = QMenu(self)
         m.setObjectName("ctx")
+        if self.current == TRASH:
+            if sel:
+                m.addAction(theme_icon("edit-undo", "view-refresh"), "Wiederherstellen", lambda: self.restore_trash(sel))
+                m.addSeparator()
+                m.addAction(theme_icon("edit-cut"), "Ausschneiden", self.cut)
+                m.addAction(theme_icon("edit-delete"), "Endgültig löschen", lambda: self.delete_permanently(sel))
+                m.addSeparator()
+                m.addAction(theme_icon("document-properties"), "Eigenschaften", lambda: self.properties(sel))
+            else:
+                a = m.addAction(theme_icon("trash-empty"), "Papierkorb leeren", self.empty_trash)
+                a.setEnabled(self.results.count() > 0)
+                m.addAction(theme_icon("edit-undo", "view-refresh"), "Alle Elemente wiederherstellen",
+                            lambda: self.restore_trash(list(self.results.items)))
+                m.addSeparator()
+                m.addAction(theme_icon("view-refresh"), "Aktualisieren", self.refresh)
+            m.exec(view.viewport().mapToGlobal(pos))
+            return
         if sel:
             first = sel[0]
             m.addAction(theme_icon("document-open"), "Öffnen", lambda: [self.open_path(p) for p in sel[:20]])
@@ -5461,9 +6973,14 @@ class Explorer(QMainWindow):
                         lambda: QGuiApplication.clipboard().setText("\n".join(sel)))
             m.addSeparator()
             m.addAction(theme_icon("edit-delete"), "Löschen", lambda: (self.trash(sel), QTimer.singleShot(400, self.results.prune)))
+            if self.current == RECENT:
+                m.addAction(theme_icon("list-remove", "edit-clear-history"), "Aus Liste entfernen",
+                            lambda: self.remove_from_recent(sel))
             m.addAction(theme_icon("document-properties"), "Eigenschaften", lambda: self.properties(sel))
         else:
             m.addAction(theme_icon("view-refresh"), "Aktualisieren", self.refresh)
+            if self.current == RECENT:
+                m.addAction(theme_icon("edit-clear-history", "edit-clear"), "Liste leeren …", self.clear_recent)
             if self.current == GALLERY:
                 m.addAction(theme_icon("folder-add", "list-add"), "Ordner zum Katalog hinzufügen …", self.add_gallery_folder)
         m.exec(view.viewport().mapToGlobal(pos))
@@ -5548,39 +7065,265 @@ class Explorer(QMainWindow):
             self.proxy.invalidate()
 
     ICON_PRESETS = {"xl": 192, "large": 112, "medium": 72}
+    SPECIAL_VIEWS = ("gallery", "columns", "timeline")
+    ALL_MODES = ("small", "list", "details", "custom", "tiles", "content", "xl", "large", "medium") + SPECIAL_VIEWS
+    DETAILS_ZOOM = [(None, None), (24, 34), (32, 44), (48, 60)]      # (Symbolgröße, Zeilenhöhe) je Stufe
 
     # ── Ansicht je Ordner (wie im Windows-Explorer) ──
     def _folder_key(self, path):
         return "folderview/" + hashlib.md5(path.encode()).hexdigest()
 
-    def folder_view(self, path):
-        """Gemerkte Ansicht eines Ordners als (Modus, Größe) – sonst None."""
-        if not self.cfg["folderViews"] or path == THIS_PC:
+    def _state_key(self, path):
+        return "folderview2/" + hashlib.md5(path.encode()).hexdigest()
+
+    def folder_state(self, path):
+        """Gemerkter Zustand eines Ordners (Ansicht, Größe, Detail-Zoom, Sortierung, Gruppen, Spalten …) – sonst None."""
+        if not self.cfg["folderViews"] or path == THIS_PC or not path:
             return None
-        v = self.cfg.s.value(self._folder_key(path), "")
+        raw = self.cfg.s.value(self._state_key(path), "")
+        if raw:
+            try:
+                st = json.loads(str(raw))
+                if isinstance(st, dict) and st.get("mode"):
+                    return st
+            except ValueError:
+                pass
+        v = self.cfg.s.value(self._folder_key(path), "")          # alter Eintrag (bis 1.3.0): "Modus|Größe"
         try:
             mode, size = str(v).split("|")
-            return mode, int(size)
+            return {"mode": mode, "size": int(size)}
         except ValueError:
             return None
 
-    def apply_folder_view(self, path):
-        fv = self.folder_view(path)
-        if fv:
-            self.set_view_mode(fv[0], save=False, size=fv[1])
+    def folder_view(self, path):
+        st = self.folder_state(path)
+        return (st["mode"], int(st.get("size") or self.cfg["iconSize"])) if st else None
+
+    def _state_path(self):
+        """Unter welchem Schlüssel die aktuelle Ansicht gemerkt wird (Ordner, virtueller Ort oder Suche)."""
+        if self.views.currentWidget() is getattr(self, "results", None) and self.current not in VIRTUAL:
+            return "search:"
+        return self.current
+
+    def _results_shown(self):
+        return getattr(self, "results", None) is not None and self.views.currentWidget() is self.results
+
+    def current_state(self):
+        hdr = self.details.header()
+        st = {"mode": self.view_mode, "size": int(self.icon_size), "dz": int(getattr(self, "details_zoom", 0)),
+              "group": self.proxy.group, "sort": [int(hdr.sortIndicatorSection()),
+                                                  0 if hdr.sortIndicatorOrder() == Qt.AscendingOrder else 1],
+              "header": bytes(hdr.saveState().toBase64()).decode()}
+        kind = getattr(self, "_folder_kind", None)
+        if kind:
+            st["kind"] = kind
+        return st
+
+    def save_folder_state(self, *_):
+        """Aktuelle Ansicht merken – für den Ordner (Option „je Ordner“) oder als Standard für alle."""
+        if getattr(self, "_restoring", False) or not getattr(self, "current", None) or self.current == THIS_PC:
+            return
+        key_path = self._state_path()
+        if self.cfg["folderViews"] or key_path == "search:" or key_path in VIRTUAL:
+            st = self.current_state()
+            if self._results_shown():
+                st = {"mode": self.view_mode, "size": int(self.icon_size)}
+            self.cfg.s.setValue(self._state_key(key_path), json.dumps(st))
         else:
-            self.set_view_mode(self.cfg["viewMode"], save=False, size=self.cfg["iconSize"])
+            self.cfg["viewMode"] = self.view_mode
+            self.cfg["iconSize"] = int(self.icon_size)
+            self.cfg["detailsZoomLevel"] = int(getattr(self, "details_zoom", 0))
+            self.cfg["groupBy"] = self.proxy.group
+            self._global_header = self.details.header().saveState()
+
+    def _header_changed(self, *_):
+        if not getattr(self, "_restoring", False):
+            self._header_timer.start()
+
+    # Ordnertypen wie bei Windows („Ordner optimieren für …“)
+    FOLDER_KINDS = [("general", "Allgemeine Elemente"), ("documents", "Dokumente"), ("pictures", "Bilder"),
+                    ("music", "Musik"), ("videos", "Videos")]
+    KIND_TEMPLATES = {
+        "general": {"mode": "details"},
+        "documents": {"mode": "details"},
+        "pictures": {"mode": "large", "size": 112},
+        "videos": {"mode": "large", "size": 112},
+        "music": {"mode": "details", "cols": [COL_ARTIST, COL_LENGTH]},
+    }
+
+    def folder_kind(self, path):
+        """Ordnertyp erkennen: persönliche Ordner direkt, sonst am Inhalt (Stichprobe)."""
+        loc = QStandardPaths.writableLocation
+        fixed = {loc(QStandardPaths.PicturesLocation): "pictures", loc(QStandardPaths.MoviesLocation): "videos",
+                 loc(QStandardPaths.MusicLocation): "music", loc(QStandardPaths.DocumentsLocation): "documents"}
+        if path in fixed:
+            return fixed[path]
+        if is_network(path):
+            return "general"
+        counts = {"pictures": 0, "videos": 0, "music": 0}
+        n = 0
+        try:
+            with os.scandir(path) as it:
+                for e in it:
+                    if n >= 300:
+                        break
+                    if e.name.startswith(".") or e.is_dir(follow_symlinks=False):
+                        continue
+                    n += 1
+                    ext = e.name.rsplit(".", 1)[-1].lower() if "." in e.name else ""
+                    if ext in IMAGE_SUFFIXES:
+                        counts["pictures"] += 1
+                    elif ext in VIDEO_SUFFIXES:
+                        counts["videos"] += 1
+                    elif ext in MEDIA_SUFFIXES:
+                        counts["music"] += 1
+        except OSError:
+            return "general"
+        if n >= 3:
+            kind, c = max(counts.items(), key=lambda kv: kv[1])
+            if c >= n * 0.6:
+                return kind
+        return "general"
+
+    def template_state(self, path, kind=None):
+        if not self.cfg["folderTemplates"] and kind is None:
+            return None
+        kind = kind or self.folder_kind(path)
+        if kind == "general":
+            return None
+        st = dict(self.KIND_TEMPLATES[kind])
+        st["kind"] = kind
+        return st
+
+    def set_folder_kind(self, kind):
+        """„Ordner optimieren für“: Vorlage anwenden und für diesen Ordner merken."""
+        if self.current == THIS_PC or self.current in VIRTUAL:
+            return
+        st = self.template_state(self.current, kind) or {"mode": self.cfg["viewMode"], "kind": "general"}
+        st["kind"] = kind
+        self._apply_state(st)
+        self._folder_kind = kind
+        self.save_folder_state()
+
+    def apply_to_subfolders(self):
+        """Ansicht dieses Ordners auf alle Unterordner übertragen (wie Windows)."""
+        if self.current == THIS_PC or self.current in VIRTUAL or not os.path.isdir(self.current):
+            return
+        st = json.dumps(self.current_state())
+        QApplication.setOverrideCursor(Qt.BusyCursor)
+        n = 0
+        try:
+            for root, dirs, _files in os.walk(self.current):
+                dirs[:] = [d for d in dirs if not d.startswith(".")]
+                for d in dirs:
+                    self.cfg.s.setValue(self._state_key(os.path.join(root, d)), st)
+                    n += 1
+                if n >= 5000:
+                    break
+        finally:
+            QApplication.restoreOverrideCursor()
+        self.status.setText(f"Ansicht auf {n} Unterordner übertragen")
+
+    def reset_folder_view(self):
+        p = self._state_path()
+        self.cfg.s.remove(self._state_key(p))
+        self.cfg.s.remove(self._folder_key(p))
+        self._folder_kind = None
+        self.apply_folder_view(self.current)
+
+    def _apply_state(self, st):
+        """Zustand anwenden, ohne ihn gleich wieder zu speichern."""
+        self._restoring = True
+        try:
+            hdr = self.details.header()
+            if st.get("header"):
+                try:
+                    hdr.restoreState(QByteArray.fromBase64(st["header"].encode()))
+                except Exception:  # noqa: BLE001
+                    pass
+            elif getattr(self, "_global_header", None) is not None:
+                hdr.restoreState(self._global_header)
+            if st.get("cols"):
+                for c in EXTRA_COLS:
+                    hdr.setSectionHidden(c, c not in st["cols"])
+            if st.get("sort"):
+                col, order = st["sort"]
+                self.details.sortByColumn(int(col), Qt.DescendingOrder if order else Qt.AscendingOrder)
+            group = st.get("group", self.cfg["groupBy"])
+            self._set_group(group if group in dict(GROUPS) else "none", save=False)
+            self.details_zoom = int(st.get("dz", self.cfg["detailsZoomLevel"] if not self.cfg["folderViews"] else 0))
+            self.set_view_mode(st.get("mode", "details"), save=False, size=st.get("size"))
+        finally:
+            self._restoring = False
+
+    def apply_folder_view(self, path):
+        st = self.folder_state(path)
+        self._folder_kind = st.get("kind") if st else None
+        if not st and self.current not in VIRTUAL and path != "search:":
+            st = self.template_state(path)
+            self._folder_kind = st.get("kind") if st else None
+        if not st:
+            st = {"mode": self.cfg["viewMode"], "size": self.cfg["iconSize"], "group": self.cfg["groupBy"],
+                  "dz": self.cfg["detailsZoomLevel"]}
+            if path == GALLERY:
+                st = {"mode": "large", "size": 160}
+            elif path in VIRTUAL or path == "search:":
+                st = {"mode": "details"}
+        self._apply_state(st)
 
     def view_for_all_folders(self):
         """Aktuelle Ansicht als Standard für alle Ordner übernehmen und die einzeln gemerkten löschen."""
-        self.cfg["viewMode"] = self.view_mode
-        self.cfg["iconSize"] = self.icon_size
+        self.cfg["viewMode"] = self.view_mode if self.view_mode not in self.SPECIAL_VIEWS else "details"
+        self.cfg["iconSize"] = int(self.icon_size)
+        self.cfg["detailsZoomLevel"] = int(getattr(self, "details_zoom", 0))
+        self.cfg["groupBy"] = self.proxy.group
+        self._global_header = self.details.header().saveState()
         self.cfg.s.remove("folderview")
+        self.cfg.s.remove("folderview2")
         self.update_status()
+
+    def reset_all_folder_views(self):
+        self.cfg.s.remove("folderview")
+        self.cfg.s.remove("folderview2")
+        if getattr(self, "current", None) and self.current != THIS_PC:
+            self.apply_folder_view(self._state_path() if self._results_shown() else self.current)
+        self.update_status()
+
+    def _set_group(self, key, save=True):
+        self.proxy.group = key
+        self.details.setUniformRowHeights(key == "none")
+        for k, a in getattr(self, "group_actions", {}).items():
+            a.setChecked(k == key)
+        self.proxy.invalidate()
+        if save:
+            self.save_folder_state()
+
+    def set_group(self, key):
+        self._set_group(key)
+
+    def _apply_details_zoom(self):
+        lvl = max(0, min(3, int(getattr(self, "details_zoom", 0))))
+        icon, rowh = self.DETAILS_ZOOM[lvl]
+        row = self.colors.get("row", 28)
+        if icon is None:
+            icon = 18 if row < 26 else 20 if row < 32 else 24
+        self.details.setIconSize(QSize(icon, icon))
+        base = (STYLE % self.pane_colors) if getattr(self, "lists_light", False) else ""
+        extra = f"QTreeView#details::item {{ height: {rowh}px; }}" if rowh else ""
+        want = base + extra
+        if self.details.styleSheet() != want:
+            self.details.setStyleSheet(want)
 
     def set_view_mode(self, mode, save=True, size=None):
         presets = self.ICON_PRESETS
-        if mode not in presets and mode not in ("small", "list", "details", "custom", "tiles", "content"):
+        if mode not in self.ALL_MODES:
+            mode = "details"
+        if mode in self.SPECIAL_VIEWS and not self.cfg["view" + mode.capitalize()]:
+            mode = "details"
+        results = self._results_shown()
+        if results and mode in self.SPECIAL_VIEWS:
+            mode = "large"                      # Suchergebnisse: Galerie usw. noch nicht – große Symbole
+        if mode in self.SPECIAL_VIEWS and (self.current == THIS_PC or self.current in VIRTUAL):
             mode = "details"
         self.view_mode = mode
         if mode in presets:
@@ -5588,9 +7331,17 @@ class Explorer(QMainWindow):
         elif mode == "custom":
             self.icon_size = max(48, min(256, size if size else self.cfg["iconSize"]))
         on_pc = self.current == THIS_PC
-        if mode == "details":
+        if results:
+            self.results.set_mode(mode, self.icon_size)
+        elif mode == "details":
+            self._apply_details_zoom()
             if not on_pc:
                 self.views.setCurrentWidget(self.details)
+        elif mode in self.SPECIAL_VIEWS:
+            if not on_pc:
+                w = self.special_view(mode)
+                self.views.setCurrentWidget(w)
+                w.load(self)
         else:
             row = self.colors.get("row", 28)
             if mode in ("small", "list"):
@@ -5625,59 +7376,83 @@ class Explorer(QMainWindow):
             a.setChecked(k == mode)
         self.btn_details.setChecked(mode == "details")
         self.btn_icons.setChecked(mode != "details")
-        if hasattr(self, "zoom"):
-            self.zoom.blockSignals(True)
-            self.zoom.setValue(32 if mode in ("small", "list") else 48 if mode in ("tiles", "content")
-                               else getattr(self, "icon_size", 112))
-            self.zoom.blockSignals(False)
-            self._update_zoom_visibility()
+        self._sync_zoom()
         self._update_thumbnail_flag()
         if save:
-            if self.cfg["folderViews"] and self.current != THIS_PC:
-                # nur für diesen Ordner merken
-                self.cfg.s.setValue(self._folder_key(self.current), f"{mode}|{self.icon_size}")
-            else:
-                self.cfg["viewMode"] = mode
-                if mode not in ("details", "small", "list", "tiles", "content"):
-                    self.cfg["iconSize"] = self.icon_size
+            self.save_folder_state()
             self.update_status()
+
+    # ── Zoom: ein Regler und Strg+Mausrad durch alle Ansichten ──
+    def zoom_stages(self):
+        st = [("details", None, d) for d in (range(4) if self.cfg["detailsZoom"] else range(1))]
+        st += [("list", None, 0), ("small", None, 0), ("medium", 72, 0), ("custom", 96, 0), ("large", 112, 0),
+               ("custom", 144, 0), ("xl", 192, 0), ("custom", 224, 0), ("custom", 256, 0)]
+        return st
+
+    def zoom_index(self):
+        stages = self.zoom_stages()
+        mode = self.view_mode
+        if mode == "details":
+            dz = int(getattr(self, "details_zoom", 0)) if self.cfg["detailsZoom"] else 0
+            return min(dz, 3)
+        for i, (m, size, _d) in enumerate(stages):
+            if m == mode and m in ("list", "small"):
+                return i
+        if mode in ("tiles", "content"):
+            return next(i for i, s in enumerate(stages) if s[0] == "small")
+        best, bd = 0, 10 ** 9
+        for i, (m, size, _d) in enumerate(stages):
+            if size and abs(size - self.icon_size) < bd:
+                best, bd = i, abs(size - self.icon_size)
+        return best
+
+    def zoom_label(self, i):
+        m, size, d = self.zoom_stages()[i]
+        names = {"details": "Details", "list": "Liste", "small": "Kleine Symbole", "medium": "Mittelgroße Symbole",
+                 "large": "Große Symbole", "xl": "Extra große Symbole"}
+        if m == "details":
+            return "Details" + (f" – Stufe {d + 1}" if self.cfg["detailsZoom"] else "")
+        return names.get(m, f"Symbole {size} px")
+
+    def apply_zoom_index(self, i):
+        stages = self.zoom_stages()
+        i = max(0, min(len(stages) - 1, int(i)))
+        m, size, d = stages[i]
+        if m == "details":
+            self.details_zoom = d
+        self.set_view_mode(m, size=size)
+        if hasattr(self, "zoom"):
+            self.zoom.setToolTip(self.zoom_label(i) + "  (auch Strg + Mausrad)")
+
+    def _sync_zoom(self):
+        if not hasattr(self, "zoom"):
+            return
+        n = len(self.zoom_stages())
+        self.zoom.blockSignals(True)
+        self.zoom.setRange(0, n - 1)
+        self.zoom.setSingleStep(1)
+        self.zoom.setPageStep(1)
+        self.zoom.setValue(self.zoom_index())
+        self.zoom.setToolTip(self.zoom_label(self.zoom_index()) + "  (auch Strg + Mausrad)")
+        self.zoom.blockSignals(False)
+        self._update_zoom_visibility()
 
     def _update_zoom_visibility(self):
         if hasattr(self, "zoom"):
-            self.zoom.setVisible(self.current != THIS_PC and self.views.currentWidget() is not self.results
-                                 and self.view_mode not in ("details", "tiles", "content"))
+            self.zoom.setVisible(self.current != THIS_PC and self.view_mode not in self.SPECIAL_VIEWS)
 
     def set_icon_size(self, size):
-        size = int(size)
-        if size < 48:
-            if self.view_mode != "small":
-                self.set_view_mode("small")
-            return
-        size = max(48, min(256, size))
-        preset = next((k for k, v in self.ICON_PRESETS.items() if v == size), None)
-        if not self.cfg["folderViews"] or self.current == THIS_PC:
-            self.cfg["iconSize"] = size
-        self.set_view_mode(preset or "custom", size=size)
+        """Für den Regler: Wert ist jetzt die Stufe in der Zoom-Kette."""
+        self.apply_zoom_index(size)
 
     def zoom_step(self, up):
-        """Strg + Mausrad wie im Windows-Explorer: Details → Liste → Symbole immer größer (und zurück)."""
-        mode = self.view_mode
-        if up:
-            if mode == "details":
-                self.set_view_mode("small")
-            elif mode == "small":
-                self.set_icon_size(48)
-            else:
-                self.set_icon_size(min(256, self.icon_size + 16))
-        else:
-            if mode == "details":
-                return
-            if mode == "small":
-                self.set_view_mode("details")
-            elif self.icon_size <= 48:
-                self.set_view_mode("small")
-            else:
-                self.set_icon_size(max(48, self.icon_size - 16))
+        """Strg + Mausrad wie im Windows-Explorer: Details (größer) → Liste → Symbole immer größer (und zurück)."""
+        if self.view_mode in self.SPECIAL_VIEWS:
+            return
+        i = self.zoom_index()
+        if self.view_mode in ("tiles", "content"):
+            i = i if up else i
+        self.apply_zoom_index(i + (1 if up else -1))
 
     def sort_by(self, col=None, order=None):
         hdr = self.details.header()
@@ -5692,6 +7467,8 @@ class Explorer(QMainWindow):
         self.act_desc.setChecked(order == Qt.DescendingOrder)
         self.settings.setValue("sortColumn", int(col))
         self.settings.setValue("sortOrder", 0 if order == Qt.AscendingOrder else 1)
+        if hasattr(self, "_header_timer"):
+            self.save_folder_state()
 
     # ── Auswahl ──
     def selected_paths(self):
@@ -5699,6 +7476,9 @@ class Explorer(QMainWindow):
             return self.results.selected_paths()
         if self.current == THIS_PC or self.view() is getattr(self, "drives", None):
             return []
+        own = getattr(self.views.currentWidget(), "selected_paths", None)
+        if own is not None:
+            return own()
         sm = self.view().selectionModel()
         rows = sm.selectedRows(0) if self.view() is self.details else sm.selectedIndexes()
         seen, out = set(), []
@@ -5724,6 +7504,8 @@ class Explorer(QMainWindow):
         if self.current == THIS_PC:
             return
         v = self.view()
+        if v.model() is not self.proxy:
+            return
         root = v.rootIndex()
         sm = v.selectionModel()
         flags = QItemSelectionModel.SelectionFlag.Toggle | QItemSelectionModel.SelectionFlag.Rows
@@ -5747,7 +7529,7 @@ class Explorer(QMainWindow):
             n = sum(lst.count() for _h, lst in self.drives.lists.values())
             self.status.setText(f"{n} Laufwerk" + ("" if n == 1 else "e"))
             return
-        root = self.view().rootIndex()
+        root = self.details.rootIndex()
         count = self.proxy.rowCount(root)
         text = f"{count} Element" + ("" if count == 1 else "e")
         sel = self.selected_paths()
@@ -5789,7 +7571,7 @@ class Explorer(QMainWindow):
         if os.path.isdir(path):
             self.navigate(path)
         else:
-            QDesktopServices.openUrl(QUrl.fromLocalFile(path))
+            open_file(path)
 
     def open_selected(self):
         sel = self.selected_paths()
@@ -5798,7 +7580,7 @@ class Explorer(QMainWindow):
         else:
             for p in sel:
                 if not os.path.isdir(p):
-                    QDesktopServices.openUrl(QUrl.fromLocalFile(p))
+                    open_file(p)
 
     def open_with(self, path):
         if not run_detached(kio("exec", QUrl.fromLocalFile(path).toString())):
@@ -5935,6 +7717,18 @@ class Explorer(QMainWindow):
         if not sources:
             return bool(remote)
         mods = QGuiApplication.keyboardModifiers()
+        if mods & Qt.AltModifier or (mods & Qt.ControlModifier and mods & Qt.ShiftModifier):
+            made = []
+            for src in sources:
+                link = unique_path(target, os.path.basename(src.rstrip("/")) + " - Verknüpfung")
+                try:
+                    os.symlink(src, link)
+                    made.append(link)
+                except OSError as e:
+                    QMessageBox.warning(self, APP_NAME, f"Verknüpfung konnte nicht erstellt werden:\n{e}")
+            if made:
+                self.push_undo(("new", made))
+            return True
         if mods & Qt.ControlModifier:
             move = False
         elif mods & Qt.ShiftModifier:
@@ -6068,6 +7862,8 @@ class Explorer(QMainWindow):
             idx = self.proxy.mapFromSource(self.fs.index(path))
             if idx.isValid():
                 v = self.view()
+                if v.model() is not self.proxy:
+                    return
                 v.setCurrentIndex(idx)
                 v.scrollTo(idx)
                 v.setFocus()
@@ -6083,6 +7879,8 @@ class Explorer(QMainWindow):
             idx = self.proxy.mapFromSource(self.fs.index(path))
             if idx.isValid():
                 v = self.view()
+                if v.model() is not self.proxy:
+                    return
                 v.setCurrentIndex(idx)
                 v.scrollTo(idx)
                 v.edit(idx)
@@ -6157,6 +7955,170 @@ class Explorer(QMainWindow):
         if tdir:
             menu.addAction(theme_icon("folder-templates", "folder"), "Vorlagen-Ordner öffnen",
                            lambda: self.navigate(tdir))
+
+    # ── Ziehen & Ablegen: Aktion wie Windows, Hinweis neben dem Zeiger ──
+    def drop_action_for(self, mime, target):
+        """Gleiches Laufwerk = Verschieben, anderes = Kopieren; Strg = Kopieren, Umschalt = Verschieben,
+        Alt bzw. Strg+Umschalt = Verknüpfung."""
+        mods = QGuiApplication.keyboardModifiers()
+        if mods & Qt.AltModifier or (mods & Qt.ControlModifier and mods & Qt.ShiftModifier):
+            return Qt.LinkAction
+        if mods & Qt.ControlModifier:
+            return Qt.CopyAction
+        if mods & Qt.ShiftModifier:
+            return Qt.MoveAction
+        urls = [u for u in mime.urls() if u.isLocalFile()] if mime is not None and mime.hasUrls() else []
+        if not urls or drop_kind(mime) != "files":
+            return Qt.CopyAction
+        try:
+            return Qt.MoveAction if os.stat(urls[0].toLocalFile()).st_dev == os.stat(target).st_dev else Qt.CopyAction
+        except OSError:
+            return Qt.CopyAction
+
+    def show_drag_hint(self, action, target):
+        if not self.cfg["dragHint"]:
+            return
+        lab = getattr(self, "_drag_hint", None)
+        if lab is None:
+            lab = self._drag_hint = QLabel(None, Qt.ToolTip | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint)
+            lab.setAttribute(Qt.WA_ShowWithoutActivating)
+            lab.setAttribute(Qt.WA_TransparentForMouseEvents)
+        c = self.colors
+        name = title_for(target) if target else ""
+        text = {Qt.CopyAction: f"+  Nach „{name}“ kopieren", Qt.MoveAction: f"→  Nach „{name}“ verschieben",
+                Qt.LinkAction: f"↗  Verknüpfung in „{name}“ erstellen"}.get(action, "")
+        lab.setText(text)
+        lab.setStyleSheet(f"QLabel {{ background: {c['menu'] if not c['menu'].startswith('rgba') else c['window']}; "
+                          f"color: {c['text']}; border: 1px solid {c['menuBorder']}; border-radius: 6px; padding: 4px 9px; }}")
+        lab.adjustSize()
+        lab.move(QCursor.pos() + QPoint(18, 22))
+        if not lab.isVisible():
+            lab.show()
+
+    def hide_drag_hint(self):
+        lab = getattr(self, "_drag_hint", None)
+        if lab is not None and lab.isVisible():
+            lab.hide()
+
+    def _file_views(self):
+        out = [self.details, self.icons]
+        g = getattr(self, "_special", {}).get("gallery")
+        if g is not None:
+            out.append(g.list_view)
+        return out
+
+    def _is_file_viewport(self, obj, own_drag=False):
+        if not hasattr(self, "icons"):
+            return False
+        return any(obj is v.viewport() for v in self._file_views())
+
+    def _view_of(self, viewport):
+        return next((v for v in self._file_views() if v.viewport() is viewport), None)
+
+    def _file_drag_move(self, vp, ev):
+        v = self._view_of(vp)
+        md = ev.mimeData()
+        if v is None or not can_accept_drop(md) or self.current in VIRTUAL or self.current == THIS_PC:
+            self.hide_drag_hint()
+            return False
+        idx = v.indexAt(ev.position().toPoint())
+        target, hover = self.current, None
+        if idx.isValid():
+            p = self.fs.filePath(self.proxy.mapToSource(idx.siblingAtColumn(0)))
+            if os.path.isdir(p):
+                target, hover = p, QPersistentModelIndex(idx.siblingAtColumn(0))
+        # nicht auf sich selbst ablegen
+        if md.hasUrls() and any(u.isLocalFile() and os.path.abspath(u.toLocalFile()) == os.path.abspath(target)
+                                for u in md.urls()):
+            ev.ignore()
+            self.hide_drag_hint()
+            return True
+        action = self.drop_action_for(md, target)
+        if hover != getattr(self, "_drop_hover", None):
+            self._drop_hover = hover
+            vp.update()
+        ev.setDropAction(action)
+        ev.accept()
+        self.show_drag_hint(action, target)
+        return True
+
+    def _own_drag_mouse(self, vp, ev):
+        """Ziehen aus der Liste selbst starten – mit Vorschaubild, Anzahl und eigenen Zeigern."""
+        v = self._view_of(vp)
+        if v is None:
+            return False
+        if ev.type() == QEvent.MouseButtonPress:
+            idx = v.indexAt(ev.position().toPoint())
+            self._drag_press = (v, ev.position().toPoint()) if ev.button() == Qt.LeftButton and idx.isValid() else None
+            return False
+        press = getattr(self, "_drag_press", None)
+        if press is None or press[0] is not v or not (ev.buttons() & Qt.LeftButton):
+            return False
+        if (ev.position().toPoint() - press[1]).manhattanLength() < QApplication.startDragDistance():
+            return False
+        band = getattr(v, "_band", None)
+        if band is not None and (band.active or band.start is not None):
+            return False
+        if v.state() == QAbstractItemView.EditingState:
+            return False
+        self._drag_press = None
+        self.start_file_drag(v)
+        return True
+
+    def start_file_drag(self, v):
+        sm = v.selectionModel()
+        idxs = [i for i in sm.selectedIndexes() if i.column() == 0]
+        if not idxs:
+            return
+        md = self.proxy.mimeData(idxs)
+        if md is None:
+            return
+        drag = QDrag(v)
+        drag.setMimeData(md)
+        drag.setPixmap(self._drag_pixmap([self.fs.filePath(self.proxy.mapToSource(i)) for i in idxs]))
+        drag.setHotSpot(QPoint(20, 20))
+        for act in (Qt.CopyAction, Qt.MoveAction, Qt.LinkAction):
+            drag.setDragCursor(drag_cursor_pixmap(act), act)
+        drag.exec(Qt.CopyAction | Qt.MoveAction | Qt.LinkAction, Qt.MoveAction)
+        self.hide_drag_hint()
+        self._drop_hover = None
+        v.viewport().update()
+
+    def _drag_pixmap(self, paths):
+        """Bis zu drei gestapelte Vorschaubilder/Symbole, dazu eine Plakette mit der Anzahl."""
+        size = 64
+        pm = QPixmap(size + 28, size + 28)
+        pm.fill(Qt.transparent)
+        p = QPainter(pm)
+        p.setRenderHint(QPainter.Antialiasing)
+        for i, path in enumerate(reversed(paths[:3])):
+            off = (len(paths[:3]) - 1 - i) * 7
+            thumb = self.thumbs.pixmaps.get(path)
+            r = QRect(4 + off, 4 + off, size, size)
+            if thumb:
+                p.setPen(QPen(QColor(255, 255, 255, 200), 2))
+                p.setBrush(QColor(0, 0, 0, 60))
+                t = thumb.scaled(size, size, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+                tr = QRect(r.left() + (size - t.width()) // 2, r.top() + (size - t.height()) // 2, t.width(), t.height())
+                p.drawPixmap(tr, t)
+                p.drawRoundedRect(QRectF(tr).adjusted(0.5, 0.5, -0.5, -0.5), 3, 3)
+            else:
+                self.fs.fileIcon(self.fs.index(path)).paint(p, r)
+        if len(paths) > 1:
+            txt = str(len(paths))
+            f = p.font()
+            f.setBold(True)
+            f.setPointSizeF(9)
+            p.setFont(f)
+            w = max(22, p.fontMetrics().horizontalAdvance(txt) + 12)
+            badge = QRectF(pm.width() - w - 2, pm.height() - 24, w, 20)
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(self.colors["accent"]) if self.cfg["accent"] != "silver" else QColor("#3b82e6"))
+            p.drawRoundedRect(badge, 10, 10)
+            p.setPen(QColor("#ffffff"))
+            p.drawText(badge, Qt.AlignCenter, txt)
+        p.end()
+        return pm
 
     def create_links(self, paths):
         made = []
@@ -6296,8 +8258,10 @@ class Explorer(QMainWindow):
             return self.rename_many(sel)
         if len(sel) != 1:
             return
-        idx = self.proxy.mapFromSource(self.fs.index(sel[0]))
         v = self.view()
+        if v.model() is not self.proxy or isinstance(v, QColumnView):
+            return self.rename_folder_dialog(sel[0])
+        idx = self.proxy.mapFromSource(self.fs.index(sel[0]))
         v.setCurrentIndex(idx)
         v.edit(idx)
 
@@ -6467,7 +8431,8 @@ class Explorer(QMainWindow):
         paths = paths if isinstance(paths, list) else self.selected_paths()
         if not paths:
             return
-        if os.path.abspath(self.current).startswith(os.path.abspath(TRASH_FILES)):
+        if self.current == TRASH or os.path.abspath(self.current).startswith(os.path.abspath(TRASH_FILES)) \
+                or any("/.Trash" in p and "/files/" in p for p in paths):
             return self.delete_permanently(paths)
         if is_network(paths[0]):
             return self.delete_permanently(paths, network=True)
@@ -6476,20 +8441,53 @@ class Explorer(QMainWindow):
             if QMessageBox.question(self, "In den Papierkorb", f"Möchten Sie {what} in den Papierkorb verschieben?",
                                     QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes) != QMessageBox.Yes:
                 return
-        urls = [QUrl.fromLocalFile(p).toString() for p in paths]
-        for cmd in ((kio("move", *urls, "trash:/") if KIOCLIENT else ["gio", "trash", *paths]), ["gio", "trash", *paths]):
-            try:
-                r = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
-            except FileNotFoundError:
-                continue
-            if r.returncode == 0:
-                if record:
-                    self.push_undo(("trash", [os.path.abspath(p) for p in paths]))
-                self.update_status()
-                return
-            QMessageBox.warning(self, APP_NAME, f"In den Papierkorb verschieben fehlgeschlagen:\n{(r.stderr or r.stdout).strip()}")
+        paths = [os.path.abspath(p) for p in paths]
+        what = f"„{os.path.basename(paths[0])}“" if len(paths) == 1 else f"{len(paths)} Elemente"
+        self.status.setText(f"{what} in den Papierkorb …")
+        job = TrashJob(paths, parent=self)
+        self.trash_jobs = [j for j in getattr(self, "trash_jobs", []) if j.isRunning()] + [job]
+
+        def finished(ok, err, rec=record):
+            if ok and rec:
+                self.push_undo(("trash", ok))
+            if err:
+                QMessageBox.warning(self, APP_NAME, f"In den Papierkorb verschieben fehlgeschlagen:\n{err}")
+            if self.views.currentWidget() is self.results:
+                self.results.prune()
+            self.update_status()
+            self.update_trash_icon()
+        job.done.connect(finished)
+        job.start()
+
+    def clear_recent(self):
+        if QMessageBox.question(self, "Zuletzt verwendet", "Liste der zuletzt verwendeten Dateien leeren?\n\n"
+                                "Die Dateien selbst bleiben erhalten.",
+                                QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
             return
-        QMessageBox.warning(self, APP_NAME, "Kein Papierkorb-Werkzeug gefunden (kioclient aus kde-cli-tools oder gio).")
+        forget_recent(None)
+        if self.current == RECENT:
+            self.results.start(RECENT)
+        self.update_status()
+
+    def remove_from_recent(self, paths):
+        forget_recent(paths)
+        if self.current == RECENT:
+            self.results.start(RECENT)
+
+    def update_trash_icon_only(self):
+        it = getattr(self, "_trash_item", None)
+        try:
+            if it is not None:
+                it.setIcon(0, (light_icon if self.lists_light else theme_icon)(
+                    *(("user-trash",) if trash_is_empty() else ("user-trash-full", "user-trash")), "folder"))
+        except RuntimeError:
+            pass
+
+    def update_trash_icon(self):
+        """Papierkorb-Symbol in der Navigation voll/leer – über alle Laufwerke."""
+        self.update_trash_icon_only()
+        if self.current == TRASH and self.views.currentWidget() is self.results:
+            self.results.start(TRASH)
 
     def delete_permanently(self, paths=None, network=False):
         if self.search.hasFocus() or self.crumb.edit.hasFocus():
@@ -6518,13 +8516,39 @@ class Explorer(QMainWindow):
         if errors:
             QMessageBox.warning(self, APP_NAME, "\n".join(errors))
         self.update_status()
+        self.update_trash_icon()
 
     def empty_trash(self):
         if QMessageBox.question(self, "Papierkorb leeren", "Alle Elemente im Papierkorb endgültig löschen?",
                                 QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
             return
-        if not KIOCLIENT or not run_detached(kio("emptytrash")):
-            subprocess.run(["gio", "trash", "--empty"])
+        self.status.setText("Papierkorb wird geleert …")
+        job = TrashJob([], mode="empty", parent=self)
+        self.trash_jobs = [j for j in getattr(self, "trash_jobs", []) if j.isRunning()] + [job]
+
+        def finished(_ok, err):
+            if err:
+                QMessageBox.warning(self, APP_NAME, "Einige Elemente konnten nicht gelöscht werden:\n" + err)
+            self.update_trash_icon()
+            self.update_status()
+        job.done.connect(finished)
+        job.start()
+
+    def restore_trash(self, paths=None):
+        paths = paths if isinstance(paths, list) else self.selected_paths()
+        entries = {e["path"]: e for e in trash_entries()}
+        errors = []
+        for p in paths:
+            e = entries.get(p)
+            if not e:
+                continue
+            try:
+                restore_entry(e)
+            except OSError as ex:
+                errors.append(f"{e['name']}: {ex}")
+        if errors:
+            QMessageBox.warning(self, APP_NAME, "Wiederherstellen fehlgeschlagen:\n" + "\n".join(errors[:20]))
+        self.update_trash_icon()
 
     # ── Schnellzugriff ──
     def _personal_dirs(self):
@@ -7026,9 +9050,20 @@ class Explorer(QMainWindow):
                 if dy:
                     self.zoom_step(dy > 0)
                 return True
+        if t in (QEvent.DragLeave, QEvent.Drop) and isinstance(obj, QWidget) and obj.window() is self:
+            self.hide_drag_hint()
         if hasattr(self, "sidebar") and obj is self.sidebar.viewport() and t == QEvent.DragLeave:
             self._sync_sidebar()
             return False
+        if t in (QEvent.DragEnter, QEvent.DragMove) and self._is_file_viewport(obj):
+            return self._file_drag_move(obj, ev)
+        if t == QEvent.Drop and self._is_file_viewport(obj):
+            self._drop_hover = None
+            obj.update()
+            return False
+        if t in (QEvent.MouseButtonPress, QEvent.MouseMove) and self._is_file_viewport(obj, own_drag=True):
+            if self._own_drag_mouse(obj, ev):
+                return True
         if hasattr(self, "sidebar") and obj is self.sidebar.viewport() and t in (QEvent.DragEnter, QEvent.DragMove, QEvent.Drop):
             it = self.sidebar.itemAt(ev.position().toPoint())
             path = it.data(0, Qt.UserRole) if it is not None else None
@@ -7044,15 +9079,23 @@ class Explorer(QMainWindow):
             if ok or (t == QEvent.DragEnter and can_accept_drop(ev.mimeData())):
                 if ok and it is not None:
                     self.sidebar.setCurrentItem(it)   # Ziel hervorheben
-                ev.acceptProposedAction()
+                if ok:
+                    action = self.drop_action_for(ev.mimeData(), path)
+                    ev.setDropAction(action)
+                    ev.accept()
+                    self.show_drag_hint(action, path)
+                else:
+                    ev.acceptProposedAction()
+                    self.hide_drag_hint()
             else:
                 ev.ignore()
+                self.hide_drag_hint()
             return True
         if (t == QEvent.MouseButtonPress and ev.button() == Qt.LeftButton and hasattr(self, "sidebar")
                 and obj is self.sidebar.viewport()):
             pos = ev.position().toPoint()
             it = self.sidebar.itemAt(pos)
-            if it is not None and it.data(0, TREE_ROLE) and it.childCount() > 0:
+            if it is not None and (it.data(0, TREE_ROLE) or it.data(0, NET_ROLE)) and it.childCount() > 0:
                 idx = self.sidebar.indexFromItem(it)
                 r = chevron_rect(self.sidebar.visualItemRect(it), item_depth(idx))
                 if r.adjusted(-3, 0, 3, 0).contains(pos):
@@ -7099,7 +9142,17 @@ class Explorer(QMainWindow):
     def showEvent(self, e):
         super().showEvent(e)
         if self.glass and self.cfg["glassBlur"]:
-            QTimer.singleShot(0, lambda: set_kde_blur(self, True))
+            QTimer.singleShot(0, lambda: set_kde_blur(self, True, 0 if self.isMaximized() else self.corner))
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        if self.glass and self.cfg["glassBlur"] and self.corner and not self.isMaximized():
+            if getattr(self, "_blur_timer", None) is None:
+                self._blur_timer = QTimer(self)
+                self._blur_timer.setSingleShot(True)
+                self._blur_timer.setInterval(80)
+                self._blur_timer.timeout.connect(lambda: set_kde_blur(self, True, 0 if self.isMaximized() else self.corner))
+            self._blur_timer.start()
 
     def closeEvent(self, e):
         if self.engine.busy():
@@ -7110,8 +9163,11 @@ class Explorer(QMainWindow):
             self.engine.cancel(everything=True)
             self.engine.wait(5000)
         self.results.shutdown()
+        for j in getattr(self, "trash_jobs", []):
+            j.wait(60000)                        # Löschen im Hintergrund noch zu Ende bringen
         self.settings.setValue("geometry", self.saveGeometry())
-        self.settings.setValue("headerState", self.details.header().saveState())
+        self.settings.setValue("headerState", self._global_header if self.cfg["folderViews"]
+                               else self.details.header().saveState())
         self.settings.setValue("splitter", self.splitter.sizes())
         tabs = [self.tab_states[self.tabbar.tabData(i)]["path"] for i in range(self.tabbar.count())]
         self.cfg["tabs"] = [p for p in tabs if p == THIS_PC or not is_network(p)] or [HOME]
@@ -7222,12 +9278,16 @@ def main():
                 and os.environ.get("WAYLAND_DISPLAY") and os.environ.get("DISPLAY")
                 and ctypes.util.find_library("X11") and ctypes.util.find_library("xcb-cursor")):
             os.environ["QT_QPA_PLATFORM"] = "xcb"   # Unschärfe gibt es für uns nur über XWayland
+            os.environ["NEO_SET_XCB"] = "1"
     except Exception:  # noqa: BLE001
         pass
     QApplication.setApplicationName(APP_ID)
     QApplication.setApplicationDisplayName(APP_NAME)
     QApplication.setDesktopFileName(APP_ID)
     app = QApplication(sys.argv)
+    if os.environ.pop("NEO_SET_XCB", None):
+        # Qt hat die Plattform gelesen – gestartete Programme sollen wieder normal unter Wayland laufen
+        os.environ.pop("QT_QPA_PLATFORM", None)
     app.setStyle("Fusion")
     start, net, select = None, None, None
     fm1 = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share") / "dbus-1/services/org.freedesktop.FileManager1.service"
@@ -7247,8 +9307,8 @@ def main():
         if arg.rstrip("/") in ("computer:", "computer:/") or arg == THIS_PC:
             start = THIS_PC
             break
-        if arg in VIRTUAL:
-            start = arg
+        if arg in VIRTUAL or arg.rstrip("/") in ("trash:", "recent:"):
+            start = TRASH if arg.startswith("trash:") else RECENT if arg.startswith("recent:") else arg
             break
         if arg.split(":", 1)[0] in NET_SCHEMES and "://" in arg:
             net = arg

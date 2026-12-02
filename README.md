@@ -14,6 +14,23 @@ Written in Python with PySide6 (Qt 6), German interface.
 
 <sub>Demo screenshots – Neo11 look with [Neo11-Icons](https://github.com/RembrandtZ4/Neo11-Icons) / Demo-Screenshots im Neo11-Look</sub>
 
+## New in 1.3.1
+
+- **New views**: **Gallery** (big picture on top, thumbnail strip below), **Columns** (like the macOS Finder) and **Timeline** (grouped by date, with a jump bar) – in the "View" menu, each one optional
+- **One zoom for everything**: the slider and Ctrl+wheel step through all views (details → list → small to huge icons); the details view grows first, up to thumbnails
+- **Full per-folder views**: sorting, grouping, columns and widths are remembered per folder; folder types like Windows ("Optimize folder for" pictures, videos, music, documents, also detected automatically), "Apply to subfolders", reset
+- **Search results, Recent, Gallery and Trash** support every view – switching no longer makes results disappear
+- **Trash for all drives** with "Original location" and "Deleted", restore and delete permanently; **Del is instant** (same drive = rename only, runs in the background instead of freezing)
+- **Opening files without asking**: the "Choose application" window no longer shows, the default app starts directly
+- **Options with OK, Apply and Cancel** (optional live preview), responsive; new pages "Bars" and "This PC"; **gear button** for the options (command bar, title bar or status bar)
+- **Configurable**: tab size (width, height, font, ✕, icon, shrink with many tabs), scroll bars (brighter, width, wider on hover), colors and rounding of search and address field, navigation spacing (top, left, bottom, row height), start location (This PC, own folder …) and what a new tab opens
+- **This PC**: thicker usage bars like Windows 11, square, height/rounding/colors and thresholds ("getting full", "almost full") configurable
+- **Rounded window corners** like Windows 11 (small windows too), modern magnifier in the search box
+- **Drag like Windows**: preview with count, hint "Copy / Move to …", Ctrl copies, Shift moves, Alt creates a link, the target folder is highlighted
+- **Rename**: only the name before the extension is selected, drag-selecting inside the field works normally
+- **Recent**: clear the list or remove single entries; **network places** show their expand arrow right away
+- **Pictures with Neo11 icons** (turquoise, with format badge JPG, PNG, RAW …) – update Neo11-Icons for that; app icons like MediaInfo show up correctly again
+
 ## New in 1.3.0
 
 - **Undo and redo**: Ctrl+Z / Ctrl+Y (or Ctrl+Shift+Z) for move, copy, rename, new and delete – also in the ⋯ menu and the context menu; errors are shown instead of crashing
@@ -88,6 +105,23 @@ Remove: `sudo pacman -R neo-explorer`
 # Neo Explorer (Deutsch)
 
 Ein Dateimanager für KDE Plasma, der aussieht und sich bedient wie der Explorer von Windows 11 – im dunklen Neo11-Silber-Look.
+
+## Neu in 1.3.1
+
+- **Neue Ansichten**: **Galerie** (großes Bild oben, Vorschaubilder darunter), **Spalten** (wie der macOS-Finder) und **Zeitleiste** (nach Datum gruppiert, mit Sprungleiste) – im Menü „Anzeigen“, einzeln abschaltbar
+- **Ein Zoom für alles**: Regler unten und Strg+Mausrad laufen durch alle Ansichten (Details → Liste → kleine bis riesige Symbole); die Detailansicht wird vorher selbst größer, bis hin zu Vorschaubildern
+- **Ansicht je Ordner vollständig**: Sortierung, Gruppierung, Spalten und Breiten werden pro Ordner gemerkt; Ordnertypen wie bei Windows („Ordner optimieren für“ Bilder, Videos, Musik, Dokumente, auch automatisch erkannt), „Ansicht auf Unterordner anwenden“, Zurücksetzen
+- **Suchergebnisse, Zuletzt verwendet, Katalog und Papierkorb** können alle Ansichten – Umstellen lässt die Ergebnisse nicht mehr verschwinden
+- **Papierkorb für alle Laufwerke** mit „Ursprünglicher Ort“ und „Gelöscht am“, Wiederherstellen und endgültig Löschen; **Löschen mit Entf ist sofort fertig** (auf derselben Platte nur noch umbenannt, im Hintergrund statt einzufrieren)
+- **Dateien öffnen ohne Nachfrage**: das Fenster „Anwendung auswählen“ erscheint nicht mehr, die Standardanwendung startet direkt
+- **Optionen mit OK, Übernehmen und Abbrechen** (wahlweise Live-Vorschau), reagieren sofort; neue Seiten „Leisten“ und „Dieser PC“; **Zahnrad** für die Optionen (Befehlsleiste, Titelleiste oder Statusleiste)
+- **Einstellbar**: Tabgröße (Breite, Höhe, Schrift, ✕, Symbol, schmaler bei vielen Tabs), Scrollbalken (heller, Breite, breiter beim Überfahren), Farben und Rundung von Such- und Adressfeld, Abstände der Navigation (oben, links, unten, Zeilenhöhe), Startort (Dieser PC, eigener Ordner …) und was ein neuer Tab öffnet
+- **Dieser PC**: dickere Speicherbalken wie Windows 11, eckig, Höhe/Rundung/Farben und Schwellen („wird knapp“, „fast voll“) einstellbar
+- **Runde Fensterecken** wie Windows 11 (auch die kleinen Fenster), moderne Lupe im Suchfeld
+- **Ziehen wie Windows**: Vorschau mit Anzahl, Hinweis „Nach … kopieren / verschieben“, Strg kopiert, Umschalt verschiebt, Alt legt eine Verknüpfung an, Zielordner wird hervorgehoben
+- **Umbenennen**: nur der Name vor der Endung ist markiert, Markieren per Ziehen im Feld funktioniert normal
+- **„Zuletzt verwendet“** leeren oder einzelne Einträge entfernen; **Netzwerkorte** haben sofort einen Aufklapp-Pfeil
+- **Bilder mit Neo11-Symbolen** (türkis, mit Formatkürzel JPG, PNG, RAW …) – dafür Neo11-Icons aktualisieren; Programmsymbole wie MediaInfo erscheinen wieder richtig
 
 ## Neu in 1.3.0
 
