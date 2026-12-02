@@ -32,7 +32,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComb
 
 APP_NAME = "Neo Explorer"
 APP_ID = "neoexplorer"
-VERSION = "1.3.3"
+VERSION = "1.3.4"
 
 LOCALE = QLocale(QLocale.German, QLocale.Germany)
 MIME_DB = QMimeDatabase()
@@ -53,8 +53,9 @@ THUMB_SUFFIXES = (IMAGE_SUFFIXES | (VIDEO_SUFFIXES if (HAS_FFMPEGTHUMB or HAS_FF
                   | ({"pdf"} if HAS_PDFTOPPM else set()))
 
 
-def external_thumbnail(path, size=256):
-    """Vorschaubild für Videos (ffmpegthumbnailer/ffmpeg) und PDFs (pdftoppm). Gibt ein QImage zurück (evtl. leer)."""
+def external_thumbnail(path, size=256, at=0.15):
+    """Vorschaubild für Videos (ffmpegthumbnailer/ffmpeg) und PDFs (pdftoppm). Gibt ein QImage zurück (evtl. leer).
+    at: Stelle im Video (Anteil der Laufzeit)."""
     import tempfile
     suffix = Path(path).suffix[1:].lower()
     with tempfile.TemporaryDirectory(prefix="neoexplorer-") as tmp:
@@ -62,7 +63,7 @@ def external_thumbnail(path, size=256):
         try:
             if suffix in VIDEO_SUFFIXES:
                 if HAS_FFMPEGTHUMB:
-                    subprocess.run(["ffmpegthumbnailer", "-i", path, "-o", str(out), "-s", str(size), "-t", "15%", "-c", "png"],
+                    subprocess.run(["ffmpegthumbnailer", "-i", path, "-o", str(out), "-s", str(size), "-t", f"{int(at * 100)}%", "-c", "png"],
                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
                 if not out.exists() and HAS_FFMPEG:
                     # Bild bei 10 % der Laufzeit – ohne Laufzeit einfach nach 3 Sekunden
@@ -73,7 +74,7 @@ def external_thumbnail(path, size=256):
                         dur = float(probe.stdout.strip() or 0)
                     except (OSError, ValueError, subprocess.SubprocessError):
                         pass
-                    pos = f"{dur * 0.1:.2f}" if dur > 0 else "3"
+                    pos = f"{dur * at:.2f}" if dur > 0 else "3"
                     subprocess.run(["ffmpeg", "-v", "error", "-ss", pos, "-i", path, "-frames:v", "1",
                                     "-vf", f"scale={size}:{size}:force_original_aspect_ratio=decrease", "-y", str(out)],
                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
@@ -83,6 +84,55 @@ def external_thumbnail(path, size=256):
         except (OSError, subprocess.SubprocessError):
             return QImage()
         return QImage(str(out)) if out.exists() else QImage()
+
+
+_PLACEHOLDERS = {}
+
+
+def placeholder_icon(kind):
+    """Ruhiger Platzhalter, bis das Vorschaubild da ist: dunkle Fläche im Bildformat mit kleinem Zeichen."""
+    ic = _PLACEHOLDERS.get(kind)
+    if ic is not None:
+        return ic
+    size = 256
+    pm = QPixmap(size, size)
+    pm.fill(Qt.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.Antialiasing)
+    r = QRectF(8, size * 0.18, size - 16, size * 0.64) if kind != "pdf" else QRectF(size * 0.2, 8, size * 0.6, size - 16)
+    p.setPen(QPen(QColor(255, 255, 255, 40), 2))
+    p.setBrush(QColor(255, 255, 255, 18))
+    p.drawRoundedRect(r, 10, 10)
+    c = r.center()
+    p.setPen(QPen(QColor(255, 255, 255, 110), 6, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+    p.setBrush(Qt.NoBrush)
+    if kind == "video":
+        p.setBrush(QColor(255, 255, 255, 110))
+        p.setPen(Qt.NoPen)
+        p.drawPolygon([QPointF(c.x() - 16, c.y() - 22), QPointF(c.x() - 16, c.y() + 22), QPointF(c.x() + 22, c.y())])
+    elif kind == "image":
+        p.drawPolyline([QPointF(c.x() - 40, c.y() + 26), QPointF(c.x() - 10, c.y() - 8), QPointF(c.x() + 8, c.y() + 10),
+                        QPointF(c.x() + 20, c.y() - 2), QPointF(c.x() + 40, c.y() + 26)])
+        p.drawEllipse(QPointF(c.x() + 22, c.y() - 24), 8, 8)
+    else:
+        for i in range(4):
+            p.drawLine(QPointF(c.x() - 30, c.y() - 30 + i * 20), QPointF(c.x() + 30, c.y() - 30 + i * 20))
+    p.end()
+    ic = _PLACEHOLDERS[kind] = QIcon(pm)
+    return ic
+
+
+def mostly_black(img):
+    """Fast schwarzes Bild (z. B. aus einer halb kopierten Datei oder einer Abblende am Filmanfang)?"""
+    if img.isNull():
+        return True
+    small = img.scaled(16, 16, Qt.IgnoreAspectRatio, Qt.SmoothTransformation).convertToFormat(QImage.Format_RGB32)
+    total = 0
+    for y in range(16):
+        for x in range(16):
+            c = small.pixelColor(x, y)
+            total += c.red() + c.green() + c.blue()
+    return total / (16 * 16 * 3) < 14
 
 
 def add_play_badge(img):
@@ -196,6 +246,10 @@ DEFAULTS = {
     "detailsZoomLevel": 0,
     "viewGallery": True, "viewColumns": True, "viewTimeline": True,
     "dragHint": True,
+    "thumbPlaceholder": True,
+    "previewWidth": 320,
+    "sliderTrack": "", "sliderFill": "", "sliderHandle": "", "sliderHandleSize": 14, "sliderWidth": 120,
+    "sliderAll": False,   # ruhige Fläche statt großem Dateisymbol, bis das Vorschaubild da ist
     "recentTrack": True,
     "optionsPreview": False,
     "searchViewMode": "details",
@@ -300,7 +354,6 @@ QListWidget#pcfolders::item:hover { background: %(hover)s; }
 QListWidget#pcfolders::item:selected { background: %(sel)s; color: %(text)s; }
 QLabel#section { font-weight: bold; padding: 6px 2px 2px 2px; }
 QWidget#drivespage { background: %(base)s; }
-QSlider#zoom { min-width: 120px; max-width: 120px; }
 QWidget#statusbar { background: %(statusbg)s; }
 QWidget#statusbar QLabel { color: %(textDim)s; }
 QWidget#preview { background: %(side)s; }
@@ -468,6 +521,29 @@ def style_extras(cfg, light, font):
                 tabmin=cfg["tabMinWidth"], tabmax=max(cfg["tabMinWidth"], cfg["tabMaxWidth"]), tabpad=pad,
                 tabfont=cfg["tabFont"] or font,
                 sbtop=cfg["sidebarTop"], sbleft=cfg["sidebarLeft"], sbbottom=cfg["sidebarBottom"])
+
+
+def slider_qss(cfg, c):
+    """Schieberegler im Windows-11-Stil (dünne Schiene, runder Griff); Farben einstellbar."""
+    def css(v, fallback):
+        if not v:
+            return fallback
+        q = qcolor(v)
+        return f"rgba({q.red()},{q.green()},{q.blue()},{q.alphaF():.3f})"
+    track = css(cfg["sliderTrack"], c["fieldBorder"])
+    fill = css(cfg["sliderFill"], c["accent"])
+    handle = css(cfg["sliderHandle"], c["accent"])
+    ring = css("", c["field"] if not str(c["field"]).startswith("rgba") else c["window"])
+    h = max(10, min(24, cfg["sliderHandleSize"]))
+    sel = "QSlider" if cfg["sliderAll"] else "QSlider#zoom"
+    w = cfg["sliderWidth"]
+    return (f"QSlider#zoom {{ min-width: {w}px; max-width: {w}px; }}\n"
+            f"{sel}::groove:horizontal {{ height: 4px; background: {track}; border-radius: 2px; }}\n"
+            f"{sel}::sub-page:horizontal {{ background: {fill}; border-radius: 2px; }}\n"
+            f"{sel}::add-page:horizontal {{ background: {track}; border-radius: 2px; }}\n"
+            f"{sel}::handle:horizontal {{ background: {handle}; border: {max(2, h // 4)}px solid {ring}; width: {h - 2 * max(2, h // 4)}px; "
+            f"height: {h - 2 * max(2, h // 4)}px; margin: -{h // 2 - 2}px 0; border-radius: {h // 2}px; }}\n"
+            f"{sel}::handle:horizontal:hover {{ border-width: {max(1, h // 4 - 1)}px; }}\n")
 
 
 def field_styles(cfg, c):
@@ -1405,12 +1481,58 @@ class RubberBand(QObject):
         idx = self.v.indexAt(pos)
         if not idx.isValid():
             return True
-        return isinstance(self.v, QTreeView) and idx.column() != COL_NAME
+        if not (idx.flags() & Qt.ItemIsSelectable):          # z. B. Überschrift in der Zeitleiste
+            return True
+        if not isinstance(self.v, QTreeView):
+            return False
+        if idx.column() != COL_NAME:
+            return True
+        # wie Windows: rechts neben dem Namenstext beginnt ebenfalls ein Rahmen
+        r = self.v.visualRect(idx)
+        text = str(idx.data(Qt.DisplayRole) or "")
+        right = r.left() + self.v.iconSize().width() + 14 + self.v.fontMetrics().horizontalAdvance(text) + 12
+        dlg = self.v.itemDelegate()
+        if isinstance(dlg, CheckDelegate) and dlg.enabled():
+            right += 24
+        return pos.x() > right
+
+    def _activate(self):
+        self.active = True
+        self.v.viewport().grabMouse()
+        QApplication.instance().installEventFilter(self)     # Loslassen auch außerhalb der Liste mitbekommen
+
+    def _finish(self):
+        was = self.active
+        self.start, self.active = None, False
+        self.overlay.hide()
+        if was:
+            try:
+                self.v.viewport().releaseMouse()
+            except RuntimeError:
+                pass
+            QApplication.instance().removeEventFilter(self)
+        return was
 
     def eventFilter(self, obj, ev):
+        try:
+            vp = self.v.viewport()
+        except RuntimeError:                      # Liste wird gerade abgebaut
+            return False
+        if obj is not vp and not self.active:
+            return False
+        return self._filter(obj, ev, vp)
+
+    def _filter(self, obj, ev, vp):
         t = ev.type()
+        if self.active and obj is not vp:
+            # anwendungsweit: Loslassen irgendwo oder Fenster verliert den Fokus → Rahmen beenden
+            if (t == QEvent.MouseButtonRelease and ev.button() == Qt.LeftButton) or t == QEvent.ApplicationDeactivate:
+                self._finish()
+            return False
         if t == QEvent.MouseButtonPress and ev.button() == Qt.LeftButton:
             pos = ev.position().toPoint()
+            if self.active:
+                self._finish()
             self.active = False
             dlg = self.v.itemDelegate()
             if isinstance(dlg, CheckDelegate) and dlg.enabled():
@@ -1429,12 +1551,14 @@ class RubberBand(QObject):
                         return True
             self.start = (pos + self._offset()) if self._can_start(pos) and not ev.modifiers() & Qt.ShiftModifier else None
             return False
+        if t == QEvent.MouseMove and self.start is not None and not (QApplication.mouseButtons() & Qt.LeftButton):
+            return self._finish()                              # Taste ist schon los – Rahmen nicht weiterziehen
         if t == QEvent.MouseMove and self.start is not None and ev.buttons() & Qt.LeftButton:
             pos = ev.position().toPoint()
             if not self.active:
                 if (pos + self._offset() - self.start).manhattanLength() < 5:
                     return False
-                self.active = True
+                self._activate()
                 sm = self.v.selectionModel()
                 self.base = QItemSelection(sm.selection()) if ev.modifiers() & Qt.ControlModifier else QItemSelection()
                 self.overlay.show()
@@ -1447,10 +1571,7 @@ class RubberBand(QObject):
                 self._swallow = False
             return True
         if t == QEvent.MouseButtonRelease and ev.button() == Qt.LeftButton:
-            was = self.active
-            self.start, self.active = None, False
-            self.overlay.hide()
-            return was
+            return self._finish()
         return False
 
     def _autoscroll(self, pos):
@@ -1475,7 +1596,7 @@ class RubberBand(QObject):
             vr = self.v.visualRect(idx)
             if isinstance(self.v, QTreeView):
                 vr = QRect(0, vr.top(), self.v.viewport().width(), vr.height())
-            if vr.isValid() and vr.intersects(r):
+            if vr.isValid() and vr.intersects(r) and idx.flags() & Qt.ItemIsSelectable:
                 sel.select(idx, model.index(row, last, root))
         sm = self.v.selectionModel()
         sm.select(sel, QItemSelectionModel.SelectionFlag.ClearAndSelect)
@@ -2078,6 +2199,7 @@ class IconProvider(QAbstractFileIconProvider):
 
 class ThumbSignals(QObject):
     ready = Signal(str, QImage)
+    failed = Signal(str, bool)     # Pfad, „Datei wird noch geschrieben“
 
 
 class ThumbJob(QRunnable):
@@ -2088,8 +2210,14 @@ class ThumbJob(QRunnable):
     def run(self):
         path = self.path
         try:
-            mtime = int(os.stat(path).st_mtime)
+            st = os.stat(path)
+            mtime = int(st.st_mtime)
         except OSError:
+            self.signals.failed.emit(path, False)
+            return
+        if time.time() - st.st_mtime < 4:
+            # Datei wird gerade geschrieben (Kopieren, Herunterladen) – später noch einmal versuchen
+            self.signals.failed.emit(path, True)
             return
         uri = QUrl.fromLocalFile(path).toString(QUrl.FullyEncoded)
         md5 = hashlib.md5(uri.encode()).hexdigest()
@@ -2108,7 +2236,14 @@ class ThumbJob(QRunnable):
             img = reader.read()
         else:
             img = external_thumbnail(path, 256)   # Videos und PDFs
+            if Path(path).suffix[1:].lower() in VIDEO_SUFFIXES and mostly_black(img):
+                for at in (0.4, 0.65):              # Abblende o. ä. – an späterer Stelle versuchen
+                    alt = external_thumbnail(path, 256, at)
+                    if not alt.isNull() and not mostly_black(alt):
+                        img = alt
+                        break
         if img.isNull():
+            self.signals.failed.emit(path, False)
             return
         img.setText("Thumb::URI", uri)
         img.setText("Thumb::MTime", str(mtime))
@@ -2121,33 +2256,109 @@ class ThumbJob(QRunnable):
 
 
 class ThumbCache(QObject):
+    """Vorschaubilder, gemerkt nach Pfad + Änderungszeit + Größe (eine fertig kopierte Datei bekommt ein neues Bild).
+    Schon vorhandene Bilder aus dem freedesktop-Cache werden sofort gelesen, neue im Hintergrund erzeugt."""
     updated = Signal(str)
 
     def __init__(self):
         super().__init__()
-        self.pixmaps, self.pending = {}, set()
+        self.entries, self.pending, self.failed = {}, set(), {}
         self.pool = QThreadPool()
         self.pool.setMaxThreadCount(max(2, QThread.idealThreadCount() // 2))
         self.signals = ThumbSignals()
         self.signals.ready.connect(self._ready)
+        self.signals.failed.connect(self._failed)
+        self.retry = {}
+        self.retry_timer = QTimer(self)
+        self.retry_timer.setInterval(2500)
+        self.retry_timer.timeout.connect(self._retry)
+
+    @property
+    def pixmaps(self):
+        return {p: e[1] for p, e in self.entries.items()}
+
+    def peek(self, path):
+        e = self.entries.get(path)
+        return e[1] if e is not None else None
+
+    @staticmethod
+    def _stamp(path):
+        try:
+            st = os.stat(path)
+            return (int(st.st_mtime), st.st_size)
+        except OSError:
+            return None
 
     def get(self, path):
-        pm = self.pixmaps.get(path)
-        if pm is None and path not in self.pending:
-            self.pending.add(path)
-            self.pool.start(ThumbJob(path, self.signals))
-        return pm
+        stamp = self._stamp(path)
+        e = self.entries.get(path)
+        if e is not None and e[0] == stamp:
+            return e[1]
+        if path in self.pending or path in self.retry:
+            return e[1] if e is not None and stamp is None else None
+        if self.failed.get(path) == stamp:
+            return None
+        if stamp is not None and time.time() - stamp[0] >= 4:
+            img = self._from_disk(path, stamp[0])          # schon erzeugt (auch von Dolphin) – sofort da
+            if img is not None:
+                self._store(path, img, stamp)
+                return self.entries[path][1]
+        self.pending.add(path)
+        self.pool.start(ThumbJob(path, self.signals))
+        return None
+
+    @staticmethod
+    def _from_disk(path, mtime):
+        uri = QUrl.fromLocalFile(path).toString(QUrl.FullyEncoded)
+        md5 = hashlib.md5(uri.encode()).hexdigest()
+        base = Path(QStandardPaths.writableLocation(QStandardPaths.GenericCacheLocation)) / "thumbnails"
+        for sub in ("large", "x-large", "normal"):
+            f = base / sub / f"{md5}.png"
+            if f.exists():
+                img = QImage(str(f))
+                if not img.isNull() and img.text("Thumb::MTime") == str(mtime):
+                    return img
+        return None
+
+    def _store(self, path, img, stamp):
+        if Path(path).suffix[1:].lower() in VIDEO_SUFFIXES:
+            img = add_play_badge(img)
+        self.entries[path] = (stamp, QPixmap.fromImage(img))
 
     def _ready(self, path, img):
         self.pending.discard(path)
-        if Path(path).suffix[1:].lower() in VIDEO_SUFFIXES:
-            img = add_play_badge(img)
-        self.pixmaps[path] = QPixmap.fromImage(img)
+        self.failed.pop(path, None)
+        self._store(path, img, self._stamp(path))
         self.updated.emit(path)
 
+    def _failed(self, path, busy):
+        self.pending.discard(path)
+        if busy:
+            self.retry[path] = True
+            if not self.retry_timer.isActive():
+                self.retry_timer.start()
+        else:
+            self.failed[path] = self._stamp(path)
+
+    def _retry(self):
+        paths, self.retry = list(self.retry), {}
+        if not paths:
+            self.retry_timer.stop()
+            return
+        for p in paths:
+            self.entries.pop(p, None)
+            self.updated.emit(p)        # Ansicht fragt neu nach → get() startet erneut
+
+    def forget(self, paths):
+        for p in paths:
+            self.entries.pop(p, None)
+            self.failed.pop(p, None)
+            self.updated.emit(p)
+
     def clear(self):
-        self.pixmaps.clear()
+        self.entries.clear()
         self.pending.clear()
+        self.failed.clear()
 
 
 # ── Datenmodell ───────────────────────────────────────────────────────────────
@@ -2523,10 +2734,13 @@ class FileProxy(QSortFilterProxyModel):
             return int(Qt.AlignRight | Qt.AlignVCenter)
         elif role == Qt.DecorationRole and col == COL_NAME and self.thumbnails:
             path = self.fs.filePath(src)
-            if Path(path).suffix[1:].lower() in THUMB_SUFFIXES and not self.fs.isDir(src):
+            suf = Path(path).suffix[1:].lower()
+            if suf in THUMB_SUFFIXES and not self.fs.isDir(src):
                 pm = self.thumbs.get(path)
                 if pm is not None:
                     return QIcon(pm)
+                if getattr(self, "placeholder", True):
+                    return placeholder_icon("video" if suf in VIDEO_SUFFIXES else "pdf" if suf == "pdf" else "image")
         return super().data(index, role)
 
     def headerData(self, section, orientation, role=Qt.DisplayRole):
@@ -3940,10 +4154,12 @@ class ResultsPage(QWidget):
             v.doubleClicked.connect(self._activated)
             self.stack.addWidget(v)
         for v in (self.tree, self.grid):
-            v.selectionModel().selectionChanged.connect(lambda *_: (self.ex.update_status(), self.ex.update_actions(),
-                                                                     self.ex.update_preview()))
+            v.selectionModel().selectionChanged.connect(lambda *_: self.ex.selection_changed())
+            v.setMouseTracking(True)
+            v._band = RubberBand(v)                    # Rahmen aufziehen wie in der Ordneransicht
+            v.viewport().installEventFilter(explorer)  # Strg+Mausrad
         lay.addWidget(self.stack, 1)
-        self.icons = QFileIconProvider()
+        self.icons = explorer.icon_provider          # dieselben Symbole wie in der Ordneransicht
         self.big = False
         self.job = None
         self.old_jobs = []
@@ -3958,6 +4174,13 @@ class ResultsPage(QWidget):
         g = self.grid
         row = self.ex.colors.get("row", 28)
         if mode == "details":
+            lvl = max(0, min(3, int(getattr(self.ex, "details_zoom", 0))))
+            icon, rowh = self.ex.DETAILS_ZOOM[lvl]
+            icon = icon or (20 if row < 32 else 24)
+            self.tree.setIconSize(QSize(icon, icon))
+            self.tree.setStyleSheet(f"QTreeView#details::item {{ height: {rowh}px; }}" if rowh else "")
+            self.big = lvl >= 2
+            self._refresh_icons()
             self.stack.setCurrentWidget(self.tree)
             return
         if mode in ("small", "list"):
@@ -4168,7 +4391,7 @@ class ResultsPage(QWidget):
     def _thumb(self, path):
         it = self.items.get(path)
         if it is not None and self._use_thumb(path):
-            pm = self.ex.thumbs.pixmaps.get(path)
+            pm = self.ex.thumbs.peek(path)
             if pm:
                 it.setIcon(QIcon(pm))
 
@@ -4242,6 +4465,13 @@ class GalleryView(QWidget):
         v.viewport().installEventFilter(self)
         lay.addWidget(v)
 
+    def zoom(self, up):
+        v = self.list_view
+        s = max(48, min(192, v.iconSize().width() + (16 if up else -16)))
+        v.setIconSize(QSize(s, s))
+        v.setGridSize(QSize(s + 28, s + 36))
+        v.setFixedHeight(s + 54)
+
     def load(self, ex):
         if ex.current in VIRTUAL or ex.current == THIS_PC:
             return
@@ -4306,8 +4536,7 @@ class ColumnsView(QColumnView):
         self.info.setMinimumWidth(240)
         self.setPreviewWidget(self.info)
         self.updatePreviewWidget.connect(self._preview)
-        self.selectionModel().selectionChanged.connect(ex.update_status)
-        self.selectionModel().selectionChanged.connect(ex.update_actions)
+        self.selectionModel().selectionChanged.connect(ex.selection_changed)
         self.selectionModel().currentChanged.connect(self._follow)
         self.setColumnWidths([260] * 8)
 
@@ -4393,7 +4622,9 @@ class TimelineView(QWidget):
         v.setContextMenuPolicy(Qt.CustomContextMenu)
         v.customContextMenuRequested.connect(lambda pos: ex.context_menu(v, pos))
         v.itemDoubleClicked.connect(self._open)
-        v.itemSelectionChanged.connect(lambda: (ex.update_status(), ex.update_actions(), ex.update_preview()))
+        v.itemSelectionChanged.connect(ex.selection_changed)
+        v._band = RubberBand(v)
+        v.viewport().installEventFilter(ex)
         v.verticalScrollBar().valueChanged.connect(self._sticky)
         self.sticky = QLabel(v.viewport())
         self.sticky.setObjectName("timelinehead")
@@ -4429,7 +4660,7 @@ class TimelineView(QWidget):
         except OSError:
             pass
         entries.sort(reverse=True)
-        icons = QFileIconProvider()
+        icons = ex.icon_provider
         width = max(400, v.viewport().width() - 24)
         last = None
         for mtime, path, name in entries[:5000]:
@@ -4461,6 +4692,14 @@ class TimelineView(QWidget):
             self.items[path] = it
         QTimer.singleShot(0, self._sticky)
 
+    def zoom(self, up):
+        self.THUMB = max(72, min(256, self.THUMB + (24 if up else -24)))
+        v = self.list_view
+        v.setIconSize(QSize(self.THUMB, self.THUMB))
+        for it in self.items.values():
+            it.setSizeHint(QSize(self.THUMB + 24, self.THUMB + 44))
+        v.doItemsLayout()
+
     @staticmethod
     def _label(dt):
         today = QDate.currentDate()
@@ -4487,7 +4726,7 @@ class TimelineView(QWidget):
     def _thumb(self, path):
         it = self.items.get(path)
         if it is not None:
-            pm = self.ex.thumbs.pixmaps.get(path)
+            pm = self.ex.thumbs.peek(path)
             if pm:
                 it.setIcon(QIcon(pm))
 
@@ -4890,6 +5129,12 @@ class OptionsDialog(QDialog):
         f.addRow("Beim Hineinklicken:", color("addrFocusBg", "Standard", True))
         f.addRow("Rahmen:", color("addrBorder", "Ohne", True))
         f.addRow("Eckenradius:", spin("addrRadius", 0, 18))
+        f.addRow("Zoom-Regler – Schiene:", color("sliderTrack", "Standard", True))
+        f.addRow("Gefüllter Teil:", color("sliderFill", "Akzentfarbe"))
+        f.addRow("Griff:", color("sliderHandle", "Akzentfarbe"))
+        f.addRow("Griffgröße:", spin("sliderHandleSize", 10, 24))
+        f.addRow("Breite:", spin("sliderWidth", 80, 300))
+        f.addRow("", check("sliderAll", "Gleicher Stil für alle Schieberegler (auch in den Optionen)"))
         f.addRow("", dim("Farbknöpfe: Klick wählt eine Farbe (mit Deckkraft), Rechtsklick setzt auf Standard zurück."))
         tabs.addTab(w, "Leisten")
 
@@ -5082,6 +5327,7 @@ class OptionsDialog(QDialog):
         f.addRow("", check("expandToFolder", "Navigationsbereich bis zum geöffneten Ordner erweitern (wie Windows)"))
         f.addRow("", check("personalFolders", "Persönliche Ordner direkt anzeigen (ohne „Start“ und „Schnellzugriff“)"))
         f.addRow("", check("thumbnails", "Vorschaubilder statt Symbolen anzeigen"))
+        f.addRow("", check("thumbPlaceholder", "Bis das Vorschaubild da ist: ruhige Fläche statt Dateisymbol"))
         f.addRow("", check("netThumbnails", "Vorschaubilder auch auf Netzlaufwerken"))
         f.addRow("", check("statusBar", "Statusleiste anzeigen"))
         f.addRow("", check("infoTips", "Infotip beim Drüberfahren (Typ, Größe, Datum)"))
@@ -5576,6 +5822,7 @@ class Explorer(QMainWindow):
         self.splitter.addWidget(self.preview)
         self.splitter.setStretchFactor(1, 1)
         self.splitter.setCollapsible(1, False)
+        self.splitter.setCollapsible(2, False)
         sizes = self.settings.value("splitter")
         self.splitter.setSizes([int(s) for s in sizes] if sizes else [240, 860, 300])
         root.addWidget(self.splitter, 1)
@@ -6329,9 +6576,7 @@ class Explorer(QMainWindow):
         v.clicked.connect(self._clicked)
         v.setContextMenuPolicy(Qt.CustomContextMenu)
         v.customContextMenuRequested.connect(lambda pos, view=v: self.context_menu(view, pos))
-        v.selectionModel().selectionChanged.connect(self.update_status)
-        v.selectionModel().selectionChanged.connect(self.update_actions)
-        v.selectionModel().selectionChanged.connect(self.update_preview)
+        v.selectionModel().selectionChanged.connect(self.selection_changed)
         v.installEventFilter(self)
         v.viewport().installEventFilter(self)
         v._band = RubberBand(v)                   # sichtbarer Auswahlrahmen
@@ -6547,7 +6792,7 @@ class Explorer(QMainWindow):
         c.update(field_styles(cfg, c))
         app = QApplication.instance()
         app.setPalette(make_palette(c, light))
-        app.setStyleSheet(STYLE % c)
+        app.setStyleSheet(STYLE % c + slider_qss(cfg, c))
 
         # Option: dunkler Rahmen, aber helle Listen links und rechts
         lists_light = self.lists_light = cfg["listsLight"] and not light
@@ -6596,6 +6841,7 @@ class Explorer(QMainWindow):
             self.crumb.set_path(self.current)
 
         self.proxy.show_ext = cfg["showExtensions"]
+        self.proxy.placeholder = cfg["thumbPlaceholder"]
         self.proxy.infotips = cfg["infoTips"]
         self.proxy.group = cfg["groupBy"] if cfg["groupBy"] in dict(GROUPS) else "none"
         if getattr(self, "current", None) and self.current != THIS_PC:
@@ -6614,6 +6860,7 @@ class Explorer(QMainWindow):
             self.proxy.invalidateFilter()
         self.statusw.setVisible(cfg["statusBar"])
         self.preview.setVisible(cfg["previewPane"])
+        QTimer.singleShot(0, self.ensure_preview_width)
         self.btn_preview.setChecked(cfg["previewPane"])
         self.act_preview.setChecked(cfg["previewPane"])
         self.act_statusbar.setChecked(cfg["statusBar"])
@@ -7472,6 +7719,9 @@ class Explorer(QMainWindow):
     def zoom_step(self, up):
         """Strg + Mausrad wie im Windows-Explorer: Details (größer) → Liste → Symbole immer größer (und zurück)."""
         if self.view_mode in self.SPECIAL_VIEWS:
+            w = self._special.get(self.view_mode)
+            if w is not None and hasattr(w, "zoom"):
+                w.zoom(up)
             return
         i = self.zoom_index()
         if self.view_mode in ("tiles", "content"):
@@ -7576,6 +7826,39 @@ class Explorer(QMainWindow):
                                   (self.act_redo, getattr(self, "redo_stack", []), "Wiederholen")):
                 act.setEnabled(bool(st))
                 act.setText(self.undo_label(word, st))
+
+    def selection_changed(self, *_):
+        """Auswahl geändert: Statusleiste und Knöpfe gebündelt, Vorschau erst wenn die Maus los ist –
+        so bleibt das Aufziehen eines Rahmens flüssig, auch bei offenem Vorschaufenster."""
+        if not hasattr(self, "_sel_timer"):
+            self._sel_timer = QTimer(self)
+            self._sel_timer.setSingleShot(True)
+            self._sel_timer.setInterval(60)
+            self._sel_timer.timeout.connect(lambda: (self.update_status(), self.update_actions()))
+            self._prev_timer = QTimer(self)
+            self._prev_timer.setSingleShot(True)
+            self._prev_timer.setInterval(160)
+            self._prev_timer.timeout.connect(self._preview_when_idle)
+        self._sel_timer.start()
+        if self.cfg["previewPane"]:
+            self._prev_timer.start()
+
+    def _preview_when_idle(self):
+        if QApplication.mouseButtons() & Qt.LeftButton:
+            self._prev_timer.start()               # noch am Ziehen – später
+            return
+        self.update_preview()
+
+    def ensure_preview_width(self):
+        """Vorschaufenster sichtbar machen: hat es im Splitter keine Breite (z. B. 0 gespeichert), Platz schaffen."""
+        if not hasattr(self, "splitter") or not self.preview.isVisible():
+            return
+        sizes = self.splitter.sizes()
+        if len(sizes) == 3 and sizes[2] < 160:
+            want = max(240, min(600, self.cfg["previewWidth"]))
+            take = min(want, max(0, sizes[1] - 300))
+            if take >= 160:
+                self.splitter.setSizes([sizes[0], sizes[1] - take, take])
 
     def update_preview(self, *_):
         if not hasattr(self, "preview") or not self.cfg["previewPane"] or self.current == THIS_PC:
@@ -7862,6 +8145,19 @@ class Explorer(QMainWindow):
     def _task_done(self, r):
         if r["done"]:
             self.push_undo(("move" if r["move"] else "copy", list(r["done"])))
+            dsts = [d for _s, d in r["done"]]
+            # neue Dateien sicher anzeigen (auch wo das Dateisystem nichts meldet) und Vorschaubilder neu erzeugen
+            for d in dsts[:500]:
+                self.fs.index(d)
+            self.thumbs.forget(dsts)
+            QTimer.singleShot(4500, lambda d=dsts: self.thumbs.forget(d))
+            if self.views.currentWidget() is getattr(self, "results", None):
+                self.results.prune()
+            tl = getattr(self, "_special", {}).get("timeline")
+            if tl is not None and self.view_mode == "timeline":
+                tl.load(self)
+            if dsts and os.path.dirname(dsts[0]) == self.current and len(dsts) == 1:
+                self.reveal_file(dsts[0])          # wie Windows: die neue Kopie ist markiert
         QTimer.singleShot(200, self.refresh_tree)
         msg = []
         if r["verify_failed"]:
@@ -8117,7 +8413,7 @@ class Explorer(QMainWindow):
         p.setRenderHint(QPainter.Antialiasing)
         for i, path in enumerate(reversed(paths[:3])):
             off = (len(paths[:3]) - 1 - i) * 7
-            thumb = self.thumbs.pixmaps.get(path)
+            thumb = self.thumbs.peek(path)
             r = QRect(4 + off, 4 + off, size, size)
             if thumb:
                 p.setPen(QPen(QColor(255, 255, 255, 200), 2))
@@ -9069,11 +9365,21 @@ class Explorer(QMainWindow):
             QTimer.singleShot(0, lambda o=obj: set_kde_blur(o, True, 8))
             return False
         if t == QEvent.Wheel and ev.modifiers() & Qt.ControlModifier and self.current != THIS_PC:
-            if any(obj is v.viewport() for v in (getattr(self, "details", None), getattr(self, "icons", None)) if v is not None):
-                dy = ev.angleDelta().y()
+            dy = ev.angleDelta().y()
+            res = getattr(self, "results", None)
+            views = [getattr(self, "details", None), getattr(self, "icons", None)]
+            if res is not None:
+                views += [res.tree, res.grid]
+            if any(v is not None and obj is v.viewport() for v in views):
                 if dy:
                     self.zoom_step(dy > 0)
                 return True
+            for key in ("timeline", "gallery"):
+                w = getattr(self, "_special", {}).get(key)
+                if w is not None and obj is w.list_view.viewport():
+                    if dy:
+                        w.zoom(dy > 0)
+                    return True
         if t in (QEvent.DragLeave, QEvent.Drop) and isinstance(obj, QWidget) and obj.window() is self:
             self.hide_drag_hint()
         if hasattr(self, "sidebar") and obj is self.sidebar.viewport() and t == QEvent.DragLeave:
@@ -9192,7 +9498,12 @@ class Explorer(QMainWindow):
         self.settings.setValue("geometry", self.saveGeometry())
         self.settings.setValue("headerState", self._global_header if self.cfg["folderViews"]
                                else self.details.header().saveState())
-        self.settings.setValue("splitter", self.splitter.sizes())
+        sizes = self.splitter.sizes()
+        if self.preview.isVisible() and len(sizes) == 3 and sizes[2] >= 160:
+            self.cfg["previewWidth"] = int(sizes[2])
+        elif len(sizes) == 3:
+            sizes[2] = self.cfg["previewWidth"]          # ausgeblendet: zuletzt genutzte Breite merken, nicht 0
+        self.settings.setValue("splitter", sizes)
         tabs = [self.tab_states[self.tabbar.tabData(i)]["path"] for i in range(self.tabbar.count())]
         self.cfg["tabs"] = [p for p in tabs if p == THIS_PC or not is_network(p)] or [HOME]
         self.settings.setValue("currentTab", self.tabbar.currentIndex())

@@ -16,6 +16,7 @@ Written in Python with PySide6 (Qt 6), German interface.
 
 ## New in 1.3.1
 
+- 1.3.4: rubber-band selection also in Trash, search results, Recent, Gallery and Timeline, starts right of the name too, no longer sticks to the mouse and no longer lags with the preview pane open; the Preview button shows the pane again (it got 0 px); no more black thumbnails for freshly copied videos, existing thumbnails appear instantly, calm placeholder instead of a big file icon; same icons in all lists; the new copy is selected; zoom slider in Windows 11 style with configurable colors; Ctrl+wheel also in result lists, timeline and gallery
 - 1.3.3: no more crash when restoring from or deleting in the Trash / search results
 - 1.3.2: after Trash, Recent, Gallery or a search the folder view comes back again (was empty)
 - **New views**: **Gallery** (big picture on top, thumbnail strip below), **Columns** (like the macOS Finder) and **Timeline** (grouped by date, with a jump bar) – in the "View" menu, each one optional
@@ -110,6 +111,7 @@ Ein Dateimanager für KDE Plasma, der aussieht und sich bedient wie der Explorer
 
 ## Neu in 1.3.1
 
+- 1.3.4: Auswahlrahmen auch in Papierkorb, Suchergebnissen, Zuletzt verwendet, Katalog und Zeitleiste, beginnt auch rechts neben dem Namen, bleibt nicht mehr an der Maus hängen und ruckelt nicht mehr bei offener Vorschau; Vorschau-Knopf zeigt das Vorschaufenster wieder (bekam 0 Pixel Breite); keine schwarzen Vorschaubilder mehr bei frisch kopierten Videos, schon erzeugte Vorschaubilder erscheinen sofort, ruhiger Platzhalter statt großem Dateisymbol; gleiche Symbole in allen Listen; neue Kopie ist markiert; Zoom-Regler im Windows-11-Stil mit einstellbaren Farben; Strg+Mausrad auch in Ergebnislisten, Zeitleiste und Galerie
 - 1.3.3: Kein Absturz mehr beim Wiederherstellen aus dem Papierkorb bzw. Löschen im Papierkorb und in Suchergebnissen
 - 1.3.2: Nach Papierkorb, Zuletzt verwendet, Katalog oder einer Suche erscheint der Ordner wieder (war leer)
 - **Neue Ansichten**: **Galerie** (großes Bild oben, Vorschaubilder darunter), **Spalten** (wie der macOS-Finder) und **Zeitleiste** (nach Datum gruppiert, mit Sprungleiste) – im Menü „Anzeigen“, einzeln abschaltbar
