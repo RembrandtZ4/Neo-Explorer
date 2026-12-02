@@ -18,13 +18,13 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 from PySide6.QtCore import (QPoint, QPointF, QRect, QRectF, QCollator, QDir, QEvent, QFileInfo, QItemSelection, QItemSelectionModel, QLocale, QMimeData,
-                            QMimeDatabase, QModelIndex, QObject, QRunnable, QSettings, QSize, QSortFilterProxyModel,
+                            QMimeDatabase, QModelIndex, QPersistentModelIndex, QObject, QRunnable, QSettings, QSize, QSortFilterProxyModel,
                             QStandardPaths, QStorageInfo, Qt, QThread, QThreadPool, QTimer, QUrl, Signal)
 from PySide6.QtGui import (QAbstractFileIconProvider, QColor, QDesktopServices, QGuiApplication, QIcon, QImage,
                            QDrag, QFont, QImageReader, QKeySequence, QPainter, QPalette, QPen, QPixmap, QShortcut,
                            QStandardItem, QStandardItemModel)
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
-                               QFileIconProvider, QFileSystemModel, QFormLayout, QFrame, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
+                               QBoxLayout, QFileIconProvider, QFileSystemModel, QFormLayout, QFrame, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
                                QListView, QListWidget, QListWidgetItem, QMainWindow, QSizePolicy, QStyle, QMenu, QMessageBox, QPlainTextEdit, QProgressBar, QProgressDialog, QPushButton,
                                QSlider, QSpinBox, QSplitter, QStackedWidget, QStyledItemDelegate,
                                QStyleOptionViewItem, QTabBar, QTabWidget, QToolButton, QTreeView, QTreeWidget, QTreeWidgetItem, QWidgetAction,
@@ -32,7 +32,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComb
 
 APP_NAME = "Neo Explorer"
 APP_ID = "neoexplorer"
-VERSION = "1.2.23"
+VERSION = "1.3.0"
 
 LOCALE = QLocale(QLocale.German, QLocale.Germany)
 MIME_DB = QMimeDatabase()
@@ -115,7 +115,8 @@ DEFAULTS = {
     "glassOpacity": 80,         # Deckkraft in Prozent
     "glassBlur": True,          # Unschärfe dahinter (KWin; startet dafür über XWayland)
     "glassMenus": True,         # Kontextmenüs ebenfalls durchscheinend
-    "neoNavIcons": False,       # eigene Neo11-Navigationssymbole statt der aus dem Symbolpaket
+    "neoNavIcons": False,
+    "neoMediaIcons": True,      # Audio-/Videodateien mit den eigenen Neo11-Symbolen (blau, mit Formatkürzel)       # eigene Neo11-Navigationssymbole statt der aus dem Symbolpaket
     "accent": "silver",
     "iconTheme": "auto",        # auto | system | win11 | breeze | breeze-dark
     "fontSize": 10,
@@ -135,6 +136,10 @@ DEFAULTS = {
     "showNetwork": True,
     "showTrash": True,
     "singleClick": False,
+    "slowClickRename": True,
+    # Funktionen aus Dolphins Kontextmenü (jede einzeln abschaltbar)
+    "dolphinItems": "duplicate,copyto,moveto,share,hide,tags,compare,checksum,places",
+    "recentTargets": "",        # zuletzt benutzte Ziele für „Kopieren nach / Verschieben nach“    # markiertes Element nach kurzer Pause noch einmal anklicken → umbenennen
     "startMode": "home",        # home | last
     "showExtensions": True,
     "showHidden": False,
@@ -321,6 +326,70 @@ def human_size(n):
     return LOCALE.formattedDataSize(n, 1, QLocale.DataSizeTraditionalFormat)
 
 
+
+# ── Ablegen aus anderen Programmen (Ark, Browser, Netzwerk, Flatpak) ─────────
+
+ARK_SERVICE = "application/x-kde-ark-dndextract-service"
+ARK_PATH = "application/x-kde-ark-dndextract-path"
+PORTAL_MIME = "application/vnd.portal.filetransfer"
+
+
+def drop_kind(md):
+    """Was wurde abgelegt? 'ark', 'files', 'portal', 'image', 'text' oder None."""
+    if md is None:
+        return None
+    if md.hasFormat(ARK_SERVICE) and md.hasFormat(ARK_PATH):
+        return "ark"
+    if md.hasUrls() and any(not u.isEmpty() for u in md.urls()):
+        return "files"
+    if md.hasFormat(PORTAL_MIME):
+        return "portal"
+    if md.hasImage():
+        return "image"
+    if md.hasText() and md.text().strip():
+        return "text"
+    return None
+
+
+def can_accept_drop(md):
+    return drop_kind(md) is not None
+
+
+def ark_extract_to(md, target):
+    """Ark entpackt die herausgezogenen Dateien selbst in den Zielordner (wie bei Dolphin)."""
+    service = bytes(md.data(ARK_SERVICE)).decode(errors="replace").strip()
+    path = bytes(md.data(ARK_PATH)).decode(errors="replace").strip()
+    try:
+        from PySide6.QtDBus import QDBusConnection, QDBusInterface
+        iface = QDBusInterface(service, path, "org.kde.ark.DndExtract", QDBusConnection.sessionBus())
+        if iface.isValid():
+            iface.asyncCall("extractSelectedFilesTo", target)
+            return True
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        subprocess.Popen(["busctl", "--user", "call", service, path, "org.kde.ark.DndExtract",
+                          "extractSelectedFilesTo", "s", target], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return True
+    except FileNotFoundError:
+        return False
+
+
+def portal_files(md):
+    """Dateien aus einem Flatpak-Programm über das XDG-Portal abholen."""
+    key = bytes(md.data(PORTAL_MIME)).decode(errors="replace").strip("\0 \n")
+    if not key:
+        return []
+    try:
+        r = subprocess.run(["busctl", "--user", "--json=short", "call", "org.freedesktop.portal.Documents",
+                            "/org/freedesktop/portal/documents", "org.freedesktop.portal.FileTransfer",
+                            "RetrieveFiles", "sa{sv}", key, "0"], capture_output=True, text=True, timeout=20)
+        data = json.loads(r.stdout or "{}").get("data", [[]])
+        return [p for p in (data[0] if data else []) if os.path.exists(p)]
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return []
+
+
 def unique_path(folder, name):
     """„Name (2).ext“ wie im Windows-Explorer, falls „Name.ext“ schon existiert."""
     target = os.path.join(folder, name)
@@ -386,16 +455,18 @@ def neo_nav_default():
 DEFAULTS["neoNavIcons"] = neo_nav_default()
 
 
-class ThemeFiles:
+class ThemeFiles:  # noqa: D101
     """Symbole direkt aus den Dateien eines Symbolpakets laden.
 
     Unter KDE holt QIcon.fromTheme() die Symbole über KIconLoader immer aus dem *System*-Symbolpaket –
     QIcon.setThemeName() wirkt dort nicht. Für ein eigenes Paket (z. B. Win11) suchen wir die Dateien selbst."""
 
-    def __init__(self):
+    def __init__(self, inherit=True, prefixes=None):
         self.theme = None
         self.files = {}          # Name → [(Größe, Pfad)]
         self.cache = {}
+        self.inherit = inherit
+        self.prefixes = prefixes
 
     def set_theme(self, theme):
         if theme == self.theme:
@@ -441,14 +512,19 @@ class ThemeFiles:
                         size = int(m.group(1))
                     elif part == "scalable":
                         size = 512
+                    elif part.endswith("-small") and size == 512:
+                        size = 22          # Neo11: kleine Fassung ohne Formatkürzel
                 for f in files:
                     if f.endswith((".svg", ".png", ".svgz")):
                         name = f.rsplit(".", 1)[0]
+                        if self.prefixes and not name.startswith(self.prefixes):
+                            continue
                         lst = self.files.setdefault(name, [])
                         if not lst or lst[0][2] == theme:          # zuerst gefundenes Paket gewinnt
                             lst.append((size, os.path.join(root, f), theme))
-        for t in inherits:
-            self._load(t, seen)
+        if self.inherit:
+            for t in inherits:
+                self._load(t, seen)
 
     def icon(self, name):
         if not self.theme:
@@ -471,9 +547,17 @@ class ThemeFiles:
 
 
 THEME_FILES = ThemeFiles()
+MEDIA_PREFIXES = ("audio-", "video-", "application-ogg", "application-vnd.rn-realmedia")
+NEO_MEDIA = ThemeFiles(inherit=False, prefixes=MEDIA_PREFIXES)   # Audio/Video aus Neo11-Silber (eigener Entwurf)
 
 
 def theme_icon(*names):
+    if ICON_PREFS.get("neoMedia") and NEO_MEDIA.theme:
+        for n in names:
+            if n and n.startswith(MEDIA_PREFIXES):
+                ic = NEO_MEDIA.icon(n)
+                if ic is not None and not ic.isNull():
+                    return ic
     for n in names:
         if n and n.startswith("neo11-nav") and not ICON_PREFS["neoNav"]:
             continue
@@ -774,9 +858,45 @@ class CheckDelegate(QStyledItemDelegate):
     def __init__(self, win, view):
         super().__init__(view)
         self.win, self.view = win, view
+        self.editing = None
 
     def enabled(self):
         return self.win.cfg["checkBoxes"]
+
+    # ── Umbenennen direkt in der Liste: deckendes Feld, alter Name wird nicht mehr gemalt ──
+    def createEditor(self, parent, option, index):
+        ed = super().createEditor(parent, option, index)
+        if ed is not None:
+            c = self.win.colors
+            bg = QColor(c["window"])
+            bg.setAlpha(255)
+            ed.setObjectName("renameedit")
+            ed.setAutoFillBackground(True)
+            ed.setStyleSheet(f"QLineEdit#renameedit {{ background: {bg.name()}; color: {c['text']}; "
+                             f"border: 1px solid {c['accent']}; border-radius: 4px; padding: 1px 4px; }}")
+            self.editing = QPersistentModelIndex(index)
+            ed.destroyed.connect(self._editor_gone)
+        return ed
+
+    def _editor_gone(self, *_):
+        self.editing = None
+        self.view.viewport().update()
+
+    def destroyEditor(self, editor, index):
+        self.editing = None
+        super().destroyEditor(editor, index)
+
+    def _is_editing(self, index):
+        return (self.editing is not None and self.editing.isValid() and index.column() == COL_NAME
+                and self.editing.row() == index.row() and self.editing.parent() == index.parent())
+
+    def updateEditorGeometry(self, editor, option, index):
+        opt = QStyleOptionViewItem(option)
+        if self._first_of_group(index) is not None:
+            opt.rect = opt.rect.adjusted(0, self.GROUP_H, 0, 0)
+        if isinstance(self.view, QTreeView) and self.enabled() and index.column() == COL_NAME:
+            opt.rect = opt.rect.adjusted(24, 0, 0, 0)
+        super().updateEditorGeometry(editor, opt, index)
 
     def box_rect(self, rect, index=None):
         if index is not None and self._first_of_group(index) is not None:
@@ -887,6 +1007,14 @@ class CheckDelegate(QStyledItemDelegate):
             self._paint_group(p, option, index, label)
             option = QStyleOptionViewItem(option)
             option.rect = option.rect.adjusted(0, self.GROUP_H, 0, 0)
+        if self._is_editing(index):
+            opt = QStyleOptionViewItem(option)
+            self.initStyleOption(opt, index)
+            opt.text = ""
+            if isinstance(self.view, QTreeView) and self.enabled():
+                opt.rect = opt.rect.adjusted(24, 0, 0, 0)
+            self.view.style().drawControl(QStyle.CE_ItemViewItem, opt, p, self.view)
+            return
         mode = getattr(self.win, "view_mode", "")
         if isinstance(self.view, QListView) and mode in ("tiles", "content"):
             self._paint_tile(p, option, index, mode)
@@ -932,6 +1060,70 @@ class CheckDelegate(QStyledItemDelegate):
             p.setPen(QPen(QColor(c["textDim"]), 1.2))
             p.drawRoundedRect(QRectF(r).adjusted(0.5, 0.5, -0.5, -0.5), 3.5, 3.5)
         p.restore()
+
+
+class SlowRename(QObject):
+    """Wie Windows: Ein bereits markiertes Element nach kurzer Pause noch einmal auf den Namen
+    klicken (kein Doppelklick) → Umbenennen."""
+
+    def __init__(self, win, view):
+        super().__init__(view)
+        self.win, self.view = win, view
+        self.timer = QTimer(self)
+        self.timer.setSingleShot(True)
+        self.timer.timeout.connect(self._fire)
+        self.index = None
+        self.press = None
+        view.viewport().installEventFilter(self)
+
+    def cancel(self):
+        self.timer.stop()
+        self.index = None
+
+    def _on_name(self, idx, pos):
+        r = self.view.visualRect(idx)
+        icon = self.view.iconSize()
+        if isinstance(self.view, QTreeView):
+            if idx.column() != COL_NAME:
+                return False
+            left = r.left() + icon.width() + 10 + (24 if self.win.cfg["checkBoxes"] else 0)
+            return pos.x() > left
+        return pos.y() > r.top() + icon.height() + 4
+
+    def eventFilter(self, obj, ev):
+        t = ev.type()
+        if t == QEvent.MouseButtonDblClick:
+            self.cancel()
+        elif t == QEvent.MouseButtonPress:
+            self.cancel()
+            if (ev.button() != Qt.LeftButton or ev.modifiers() != Qt.NoModifier or not self.win.cfg["slowClickRename"]
+                    or self.win.cfg["singleClick"]):
+                return False
+            pos = ev.position().toPoint()
+            idx = self.view.indexAt(pos)
+            if not idx.isValid():
+                return False
+            sm = self.view.selectionModel()
+            rows = sm.selectedRows(0) if isinstance(self.view, QTreeView) else sm.selectedIndexes()
+            if len(rows) == 1 and rows[0].row() == idx.row() and rows[0].parent() == idx.parent() \
+                    and self._on_name(idx, pos):
+                self.index = QPersistentModelIndex(idx.siblingAtColumn(COL_NAME))
+                self.press = pos
+                self.timer.start(QApplication.doubleClickInterval() + 60)
+        elif t == QEvent.MouseMove and self.index is not None and ev.buttons():
+            if (ev.position().toPoint() - self.press).manhattanLength() >= QApplication.startDragDistance():
+                self.cancel()
+        return False
+
+    def _fire(self):
+        idx = self.index
+        self.index = None
+        if idx is None or not idx.isValid() or QApplication.mouseButtons() != Qt.NoButton:
+            return
+        if self.view.state() == QAbstractItemView.EditingState:
+            return
+        self.view.setCurrentIndex(QModelIndex(idx))
+        self.view.edit(QModelIndex(idx))
 
 
 class RubberBand(QObject):
@@ -1657,6 +1849,8 @@ class FileProxy(QSortFilterProxyModel):
         self.folder_sizes = False
         self.group = "none"
         self.meta = None
+        self.show_hidden = False
+        self._hidden_cache = {}
         self.collator = QCollator(LOCALE)
         self.collator.setNumericMode(True)
         self.collator.setCaseSensitivity(Qt.CaseInsensitive)
@@ -1672,10 +1866,35 @@ class FileProxy(QSortFilterProxyModel):
         self.pattern = text.casefold()
         self.invalidateFilter()
 
+    def hidden_names(self, folder):
+        """Namen aus der .hidden-Datei eines Ordners (wie Dolphin/KDE)."""
+        f = os.path.join(folder, ".hidden")
+        try:
+            mt = os.stat(f).st_mtime
+        except OSError:
+            self._hidden_cache.pop(folder, None)
+            return set()
+        c = self._hidden_cache.get(folder)
+        if c and c[0] == mt:
+            return c[1]
+        try:
+            names = {l.strip() for l in open(f, errors="replace") if l.strip()}
+        except OSError:
+            names = set()
+        self._hidden_cache[folder] = (mt, names)
+        return names
+
     def filterAcceptsRow(self, row, parent):
-        if self.pattern and parent == self.root_source:
-            name = self.fs.fileName(self.fs.index(row, 0, parent))
-            return self.pattern in name.casefold()
+        if parent == self.root_source:
+            if self.pattern:
+                name = self.fs.fileName(self.fs.index(row, 0, parent))
+                if self.pattern not in name.casefold():
+                    return False
+            if not self.show_hidden:
+                folder = self.fs.filePath(parent)
+                if folder and os.path.exists(os.path.join(folder, ".hidden")):
+                    if self.fs.fileName(self.fs.index(row, 0, parent)) in self.hidden_names(folder):
+                        return False
         return True
 
     def group_of(self, src):
@@ -1845,11 +2064,15 @@ class FileProxy(QSortFilterProxyModel):
     # Ziehen & Ablegen: selbst erledigen (Ordner, andere Laufwerke, Fortschritt) statt QFileSystemModel
     drop_handler = None
 
+    def mimeTypes(self):
+        return list(super().mimeTypes()) + [ARK_SERVICE, ARK_PATH, PORTAL_MIME, "application/x-qt-image",
+                                             "image/png", "text/plain"]
+
     def canDropMimeData(self, data, action, row, column, parent):
-        return data.hasUrls() and self.drop_handler is not None
+        return can_accept_drop(data) and self.drop_handler is not None
 
     def dropMimeData(self, data, action, row, column, parent):
-        if not data.hasUrls() or self.drop_handler is None:
+        if not can_accept_drop(data) or self.drop_handler is None:
             return False
         target = None
         if parent.isValid():
@@ -2216,6 +2439,80 @@ class CopyEngine(QThread):
             s["verifying"] = False
 
 
+class NeoTitle(QWidget):
+    """Eigene Titelleiste für kleine Fenster (Kopieren, Optionen …) – passend zum Hauptfenster."""
+
+    def __init__(self, dlg, closable=True):
+        super().__init__(dlg)
+        self.dlg = dlg
+        self.setObjectName("neotitle")
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(4, 0, 0, 0)
+        lay.setSpacing(0)
+        self.label = QLabel(dlg.windowTitle())
+        f = self.label.font()
+        f.setBold(True)
+        self.label.setFont(f)
+        lay.addWidget(self.label, 1)
+        if closable:
+            b = QToolButton()
+            b.setObjectName("winclose")
+            b.setText("\u2715")
+            b.setToolTip("Schließen")
+            b.setAutoRaise(True)
+            b.clicked.connect(dlg.close)
+            lay.addWidget(b, 0, Qt.AlignTop)
+        dlg.windowTitleChanged.connect(self.label.setText)
+
+    def mousePressEvent(self, e):
+        if e.button() == Qt.LeftButton and self.dlg.windowHandle():
+            self.dlg.windowHandle().startSystemMove()
+
+
+def neo_frame(dlg, win, closable=True):
+    """Kleines Fenster im Neo-Look: eigene Titelleiste (wenn im Hauptfenster aktiv) und dieselbe
+    durchscheinende Fläche mit Unschärfe wie das Hauptfenster (wenn Transparenz an ist)."""
+    cfg = win.cfg
+    lay = dlg.layout()
+    if cfg["ownTitlebar"] and isinstance(lay, QBoxLayout):
+        dlg.setWindowFlags((dlg.windowFlags() | Qt.FramelessWindowHint) & ~Qt.WindowContextHelpButtonHint)
+        m = lay.contentsMargins()
+        lay.setContentsMargins(m.left(), 6, max(6, m.right() - 10), m.bottom())
+        lay.insertWidget(0, NeoTitle(dlg, closable))
+    c = getattr(win, "colors", DARK)
+    name = dlg.objectName() or "neodlg"
+    dlg.setObjectName(name)
+    if getattr(win, "glass", cfg["glass"]):
+        a = max(0.3, min(1.0, cfg["glassOpacity"] / 100))
+        dlg.setAttribute(Qt.WA_TranslucentBackground, True)
+        fill = qcolor(hex_rgba(c["window"], min(1.0, a + 0.06)))
+        edge = QColor(c["border"])
+
+        class _Surface(QObject):
+            """Durchscheinende Fläche selbst malen – bei durchsichtigen Fenstern malt Qt den Hintergrund nicht."""
+            def eventFilter(self, obj, ev):
+                if ev.type() == QEvent.Paint:
+                    p = QPainter(obj)
+                    p.setRenderHint(QPainter.Antialiasing)
+                    p.setPen(QPen(edge, 1))
+                    p.setBrush(fill)
+                    p.drawRoundedRect(QRectF(obj.rect()).adjusted(0.5, 0.5, -0.5, -0.5), 8, 8)
+                    p.end()
+                return False
+        dlg._surface = _Surface(dlg)
+        dlg.installEventFilter(dlg._surface)
+        if cfg["glassBlur"]:
+            class _Blur(QObject):
+                def eventFilter(self, obj, ev):
+                    if ev.type() in (QEvent.Show, QEvent.Resize):
+                        QTimer.singleShot(0, lambda: set_kde_blur(obj, True, 8))
+                    return False
+            dlg._blur = _Blur(dlg)
+            dlg.installEventFilter(dlg._blur)
+    elif cfg["ownTitlebar"]:
+        dlg.setStyleSheet(f"QDialog#{name} {{ border: 1px solid {c['border']}; }}")
+
+
 class CopyWindow(QDialog):
     """Eigenes Fortschrittsfenster: Datei, Gesamtfortschritt, Tempo, Restzeit, Warteschlange."""
 
@@ -2282,6 +2579,8 @@ class CopyWindow(QDialog):
         lay.addLayout(row)
         engine.status.connect(self.update_status)
         engine.queue_changed.connect(self.fill_queue)
+        self.setObjectName("copywin")
+        neo_frame(self, explorer)
         self.fill_queue()
 
     def _verify_toggled(self, on):
@@ -2513,6 +2812,7 @@ HEADER_ROLE = Qt.UserRole + 5
 TREE_ROLE = Qt.UserRole + 6     # Ordnerbaum in der Navigation (Start, Laufwerke und ihre Unterordner)
 DUMMY_ROLE = Qt.UserRole + 7    # Platzhalter, damit ein noch nicht geladener Ordner aufklappbar ist
 LOADED_ROLE = Qt.UserRole + 8
+NET_BUSY_ROLE = Qt.UserRole + 9  # Netzwerkort wird gerade für den Ordnerbaum verbunden
 
 
 def rounded_region(w, h, r):
@@ -2574,6 +2874,11 @@ def round_menu(menu):
         menu.setWindowFlags(menu.windowFlags() | Qt.FramelessWindowHint | Qt.NoDropShadowWindowHint)
     return menu
 
+
+DOLPHIN_ITEMS = [("duplicate", "Duplizieren (Strg+D)"), ("copyto", "Kopieren nach …"), ("moveto", "Verschieben nach …"),
+                 ("share", "Teilen (KDE Connect, E-Mail)"), ("hide", "Ausblenden / Einblenden"),
+                 ("tags", "Schlagwörter und Bewertung"), ("compare", "Dateien vergleichen"),
+                 ("checksum", "Prüfsumme berechnen"), ("places", "Zu Orten hinzufügen")]
 
 CTX_ITEMS = [("openwith", "Öffnen mit"), ("newtab", "In neuem Tab öffnen"), ("newwindow", "In neuem Fenster öffnen"),
              ("pin", "An Schnellzugriff anheften"), ("terminal", "Im Terminal öffnen"),
@@ -2777,6 +3082,12 @@ class PreviewPane(QWidget):
         born = fi.birthTime()
         if born.isValid():
             lines.append("Erstellt: " + LOCALE.toString(born, "dd.MM.yyyy HH:mm"))
+        stars = get_rating(path)
+        if stars:
+            lines.append("Bewertung: " + "★" * stars + "☆" * (5 - stars))
+        tags = get_tags(path)
+        if tags:
+            lines.append("Schlagwörter: " + ", ".join(tags))
         self.info.setText("\n".join(lines))
         if not fi.isDir() and mt.inherits("text/plain") and fi.size() < 20_000_000:
             try:
@@ -3349,6 +3660,7 @@ class OptionsDialog(QDialog):
         info.setObjectName("dim")
         f.addRow("", info)
         f.addRow("", check("neoNavIcons", "Eigene Neo11-Navigationssymbole statt Symbolpaket"))
+        f.addRow("", check("neoMediaIcons", "Audio- und Videodateien mit Neo11-Symbolen (blau, mit Formatkürzel)"))
         f.addRow("Trennlinien:", check("dividers", "Linien unter der Befehlsleiste und neben der Navigation"))
         f.addRow("Titelleiste:", check("ownTitlebar", "Tabs in der Titelleiste wie Windows 11 (nach Neustart)"))
         f.addRow("Transparenz:", check("glass", "Durchscheinende Fläche wie NeoNote (nach Neustart)"))
@@ -3419,6 +3731,17 @@ class OptionsDialog(QDialog):
         hint.setWordWrap(True)
         hint.setObjectName("dim")
         f.addRow("", hint)
+        dchosen = set(cfg["dolphinItems"].split(","))
+        dboxes = {}
+
+        def save_ditems():
+            self.set("dolphinItems", ",".join(k for k, _l in DOLPHIN_ITEMS if dboxes[k].isChecked()))
+        for i, (key, label) in enumerate(DOLPHIN_ITEMS):
+            c = QCheckBox(label)
+            c.setChecked(key in dchosen)
+            c.toggled.connect(lambda _v: save_ditems())
+            dboxes[key] = c
+            f.addRow("Wie Dolphin:" if i == 0 else "", c)
 
         # Eigene Einträge (z. B. „Mit MediaInfo öffnen“ für Audio/Video, „Mit Kate öffnen“ für Text)
         custom = [dict(e) for e in custom_ctx_entries(cfg)]
@@ -3506,6 +3829,7 @@ class OptionsDialog(QDialog):
 
         w, f = page()
         f.addRow("Öffnen mit:", combo("singleClick", [(False, "Doppelklick"), (True, "Einfachklick")]))
+        f.addRow("", check("slowClickRename", "Umbenennen: markiertes Element nach kurzer Pause noch einmal anklicken"))
         f.addRow("Beim Start:", combo("startMode", [("home", "Persönlichen Ordner öffnen"), ("last", "Tabs vom letzten Mal öffnen")]))
         f.addRow("Anzeige:", check("showExtensions", "Dateinamenerweiterungen anzeigen"))
         f.addRow("", check("showHidden", "Ausgeblendete Elemente anzeigen"))
@@ -3543,6 +3867,8 @@ class OptionsDialog(QDialog):
         reset.clicked.connect(self.reset)
         close.clicked.connect(self.accept)
         lay.addWidget(bb)
+        self.setObjectName("optionsdlg")
+        neo_frame(self, win)
 
     def set(self, key, value):
         self.win.cfg[key] = value
@@ -3623,6 +3949,193 @@ class NetDialog(QDialog):
 
 # ── Hauptfenster ──────────────────────────────────────────────────────────────
 
+def xattr_supported(path):
+    try:
+        os.listxattr(path)
+        return hasattr(os, "setxattr")
+    except (OSError, AttributeError):
+        return False
+
+
+def get_rating(path):
+    try:
+        return int(os.getxattr(path, "user.baloo.rating").decode() or 0) // 2
+    except (OSError, ValueError, AttributeError):
+        return 0
+
+
+def get_tags(path):
+    try:
+        return [t for t in os.getxattr(path, "user.xdg.tags").decode(errors="replace").split(",") if t]
+    except (OSError, AttributeError):
+        return []
+
+
+def add_kde_place(title, url):
+    """Eintrag in ~/.local/share/user-places.xbel ergänzen (mit Sicherung)."""
+    import xml.etree.ElementTree as ET
+    f = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share") / "user-places.xbel"
+    try:
+        if not f.exists():
+            return False
+        ET.register_namespace("bookmark", "http://www.freedesktop.org/standards/desktop-bookmarks")
+        ET.register_namespace("mime", "http://www.freedesktop.org/standards/shared-mime-info")
+        ET.register_namespace("kdepriv", "http://www.kde.org/kdepriv")
+        tree = ET.parse(f)
+        root = tree.getroot()
+        if any(b.get("href", "").rstrip("/") == url.rstrip("/") for b in root.iter("bookmark")):
+            return True
+        shutil.copy2(f, str(f) + ".neo-bak")
+        bm = ET.SubElement(root, "bookmark", {"href": url})
+        ET.SubElement(bm, "title").text = title
+        info = ET.SubElement(bm, "info")
+        md = ET.SubElement(info, "metadata", {"owner": "http://freedesktop.org"})
+        ET.SubElement(md, "{http://www.freedesktop.org/standards/desktop-bookmarks}icon", {"name": "folder"})
+        tree.write(f, encoding="UTF-8", xml_declaration=True)
+        return True
+    except (OSError, ET.ParseError):
+        return False
+
+
+class ChecksumJob(QThread):
+    result = Signal(str, str)
+    progress = Signal(int)
+
+    def __init__(self, path, parent=None):
+        super().__init__(parent)
+        self.path = path
+        self.stop = False
+
+    def run(self):
+        hs = {"MD5": hashlib.md5(), "SHA-1": hashlib.sha1(), "SHA-256": hashlib.sha256()}
+        total = max(1, os.path.getsize(self.path))
+        done = 0
+        try:
+            with open(self.path, "rb") as f:
+                while not self.stop:
+                    b = f.read(CHUNK)
+                    if not b:
+                        break
+                    for h in hs.values():
+                        h.update(b)
+                    done += len(b)
+                    self.progress.emit(int(done * 1000 / total))
+        except OSError as e:
+            self.result.emit("Fehler", str(e))
+            return
+        if not self.stop:
+            for k, h in hs.items():
+                self.result.emit(k, h.hexdigest())
+
+
+class ChecksumDialog(QDialog):
+    def __init__(self, win, path):
+        super().__init__(win)
+        self.setWindowTitle(f"Prüfsumme – {os.path.basename(path)}")
+        self.setMinimumWidth(620)
+        self.setAttribute(Qt.WA_DeleteOnClose)
+        lay = QVBoxLayout(self)
+        lay.addWidget(QLabel(f"<b>{os.path.basename(path)}</b> · {human_size(os.path.getsize(path))}"))
+        self.bar = QProgressBar()
+        self.bar.setRange(0, 1000)
+        self.bar.setTextVisible(False)
+        self.bar.setFixedHeight(6)
+        lay.addWidget(self.bar)
+        form = QFormLayout()
+        self.fields = {}
+        for k in ("MD5", "SHA-1", "SHA-256"):
+            row = QHBoxLayout()
+            e = QLineEdit("wird berechnet …")
+            e.setReadOnly(True)
+            b = QPushButton("Kopieren")
+            b.clicked.connect(lambda _c=False, e=e: QGuiApplication.clipboard().setText(e.text()))
+            row.addWidget(e, 1)
+            row.addWidget(b)
+            form.addRow(k + ":", row)
+            self.fields[k] = e
+        lay.addLayout(form)
+        self.check = QLineEdit()
+        self.check.setPlaceholderText("Erwartete Prüfsumme hier einfügen zum Vergleichen")
+        self.check.textChanged.connect(self._compare)
+        lay.addWidget(self.check)
+        self.verdict = QLabel()
+        lay.addWidget(self.verdict)
+        neo_frame(self, win)
+        self.job = ChecksumJob(path, self)
+        self.job.result.connect(self._result)
+        self.job.progress.connect(self.bar.setValue)
+        self.job.start()
+
+    def _result(self, k, v):
+        if k in self.fields:
+            self.fields[k].setText(v)
+        else:
+            self.verdict.setText(f"Fehler: {v}")
+        self._compare()
+
+    def _compare(self, *_):
+        t = self.check.text().strip().lower()
+        if not t:
+            self.verdict.setText("")
+            return
+        hit = [k for k, e in self.fields.items() if e.text().lower() == t]
+        self.verdict.setText(f"✔ Stimmt überein ({hit[0]})" if hit else "✘ Stimmt nicht überein")
+
+    def closeEvent(self, e):
+        self.job.stop = True
+        self.job.wait(2000)
+        super().closeEvent(e)
+
+
+class DiffDialog(QDialog):
+    """Einfacher Vergleich zweier Textdateien, wenn kein Vergleichsprogramm installiert ist."""
+
+    def __init__(self, win, a, b):
+        super().__init__(win)
+        import difflib
+        self.setWindowTitle(f"Vergleich: {os.path.basename(a)} ↔ {os.path.basename(b)}")
+        self.resize(900, 600)
+        self.setAttribute(Qt.WA_DeleteOnClose)
+        lay = QVBoxLayout(self)
+        view = QPlainTextEdit()
+        view.setReadOnly(True)
+        f = QFont("monospace")
+        f.setStyleHint(QFont.Monospace)
+        view.setFont(f)
+        try:
+            la = open(a, errors="replace").read().splitlines()
+            lb = open(b, errors="replace").read().splitlines()
+            diff = list(difflib.unified_diff(la, lb, os.path.basename(a), os.path.basename(b), lineterm=""))
+            view.setPlainText("\n".join(diff) if diff else "Die Dateien sind inhaltlich gleich.")
+        except (OSError, UnicodeError) as e:
+            view.setPlainText(f"Vergleich nicht möglich: {e}")
+        lay.addWidget(view)
+        neo_frame(self, win)
+
+
+class FrameOverlay(QWidget):
+    """1-px-Rand um das rahmenlose Fenster – liegt obenauf und lässt alle Klicks durch."""
+
+    def __init__(self, win):
+        super().__init__(win)
+        self.color = QColor("#3a3a3a")
+        self.setAttribute(Qt.WA_TransparentForMouseEvents)
+        self.setAttribute(Qt.WA_NoSystemBackground)
+        win.installEventFilter(self)
+
+    def eventFilter(self, obj, ev):
+        if obj is self.parent() and ev.type() in (QEvent.Resize, QEvent.Show):
+            self.setGeometry(obj.rect())
+            self.raise_()
+        return False
+
+    def paintEvent(self, _e):
+        p = QPainter(self)
+        p.setPen(QPen(self.color, 1))
+        p.setBrush(Qt.NoBrush)
+        p.drawRect(self.rect().adjusted(0, 0, -1, -1))
+
+
 class Explorer(QMainWindow):
     def __init__(self, start_path=None):
         super().__init__()
@@ -3633,7 +4146,7 @@ class Explorer(QMainWindow):
         self.setWindowIcon(theme_icon(APP_ID, "system-file-manager"))
         self.current = HOME
         self.engine = CopyEngine(self)
-        self.copy_window = CopyWindow(self, self.engine)
+        self._copy_window = None                     # erst bei Bedarf bauen (dann stimmen Farben und Look)
         self.engine.task_done.connect(self._task_done)
         self.engine.status.connect(self._copy_status)
         self.engine.finished.connect(lambda: QTimer.singleShot(100, self._copy_idle))
@@ -3661,6 +4174,7 @@ class Explorer(QMainWindow):
         self.fs = NeoFS()
         self.icon_provider = IconProvider()
         self.undo_stack = []
+        self.redo_stack = []
         self.fs.setIconProvider(self.icon_provider)
         self.fs.setReadOnly(False)
         self.fs.setRootPath("")
@@ -3683,6 +4197,7 @@ class Explorer(QMainWindow):
         central = QWidget()
         central.setObjectName("central")
         self.setCentralWidget(central)
+        self.frame_overlay = FrameOverlay(self) if self.frameless else None
         root = QVBoxLayout(central)
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
@@ -3827,8 +4342,11 @@ class Explorer(QMainWindow):
         if e.type() == QEvent.WindowStateChange and getattr(self, "btn_max", None):
             maxed = self.isMaximized()
             self.btn_max.setText("\u2750" if maxed else "\u25a1")
-            self.apply_settings()                     # Rand nur im nicht maximierten Fenster
             self.btn_max.setToolTip("Verkleinern" if maxed else "Maximieren")
+            if getattr(self, "frame_overlay", None):       # nur den Rand umschalten – nichts neu aufbauen
+                self.frame_overlay.setVisible(not (maxed or self.isFullScreen()))
+            if self.glass and self.cfg["glassBlur"]:
+                QTimer.singleShot(60, lambda: set_kde_blur(self, True))
 
     def _resize_edges(self, gpos):
         """Ränder eines rahmenlosen Fensters zum Ziehen der Größe (6 px)."""
@@ -3934,6 +4452,7 @@ class Explorer(QMainWindow):
 
         more = QMenu(self)
         self.act_undo = self._act(more, "edit-undo", "Rückgängig", self.undo, shortcut="Ctrl+Z")
+        self.act_redo = self._act(more, "edit-redo", "Wiederholen", self.redo, shortcut="Ctrl+Y")
         more.addSeparator()
         self._act(more, "edit-select-all", "Alles auswählen", self.select_all, shortcut="Ctrl+A")
         self._act(more, "edit-select-none", "Auswahl aufheben", self.select_none)
@@ -4024,12 +4543,54 @@ class Explorer(QMainWindow):
 
     def _add_dummy(self, item):
         path = item.data(0, Qt.UserRole)
-        if path and not is_network(path) and self._has_subdirs(path):
+        if path and is_network(path):
+            # im Netzwerk nicht vorab nachsehen (langsam) – Pfeil zeigen, beim Aufklappen laden
+            self._net_dummy(item)
+            return
+        if path and self._has_subdirs(path):
             d = QTreeWidgetItem(item, [""])
             d.setData(0, DUMMY_ROLE, True)
             d.setFlags(Qt.NoItemFlags)
 
+    def _net_dummy(self, item):
+        d = QTreeWidgetItem(item, [""])
+        d.setData(0, DUMMY_ROLE, True)
+        d.setFlags(Qt.NoItemFlags)
+
+    def _expand_network(self, item):
+        """Netzwerkort im Ordnerbaum aufklappen: erst über kio-fuse verbinden, dann Unterordner laden."""
+        if item.data(0, NET_BUSY_ROLE):
+            return
+        url = item.data(0, NET_ROLE)
+        item.setData(0, NET_BUSY_ROLE, True)
+        saved = wallet_read(url)
+        target = url_with_login(url, saved[0], saved[1]) if saved else url
+        job = NetMount(target, self)
+
+        def done(_u, path, error, item=item, url=url):
+            item.setData(0, NET_BUSY_ROLE, None)
+            try:
+                item.text(0)
+            except RuntimeError:            # Navigation wurde inzwischen neu aufgebaut
+                return
+            if path and not error:
+                item.setData(0, Qt.UserRole, path)
+                item.setData(0, TREE_ROLE, True)
+                item.setData(0, LOADED_ROLE, None)
+                self._load_tree_children(item)
+                item.setExpanded(True)
+            else:
+                item.setExpanded(False)
+                self.connect_network(url)   # Anmeldung abfragen bzw. Fehler zeigen
+        job.done.connect(done)
+        job.finished.connect(lambda: self.mounts.remove(job) if job in self.mounts else None)
+        self.mounts.append(job)
+        job.start()
+
     def _load_tree_children(self, item):
+        if item.data(0, NET_ROLE) and not item.data(0, TREE_ROLE):
+            self._expand_network(item)
+            return
         if not item.data(0, TREE_ROLE) or item.data(0, LOADED_ROLE):
             return
         item.setData(0, LOADED_ROLE, True)
@@ -4077,6 +4638,8 @@ class Explorer(QMainWindow):
                     if p not in have:
                         self._tree_child(it, name, p, pos)
                 stack += [it.child(i) for i in range(it.childCount())]
+            elif is_network(path):
+                continue
             else:
                 dummies = [it.child(i) for i in range(it.childCount()) if it.child(i).data(0, DUMMY_ROLE)]
                 has = self._has_subdirs(path)
@@ -4200,12 +4763,14 @@ class Explorer(QMainWindow):
                 it = self._sidebar_item(netroot, name, None, "folder-network|network-server", url)
                 it.setData(0, NET_ROLE, url)
                 it.setData(0, OWN_NET_ROLE, True)
+                self._net_dummy(it)
                 seen.add(url.rstrip("/"))
             for name, url in kde_network_places():
                 if url.rstrip("/") in seen:
                     continue
                 it = self._sidebar_item(netroot, name, None, "folder-network|network-server", url)
                 it.setData(0, NET_ROLE, url)
+                self._net_dummy(it)
             add = self._sidebar_item(netroot, "Netzwerkadresse hinzufügen", None, "list-add", "smb://, sftp://, ftp:// …")
             add.setData(0, ACTION_ROLE, "add-net")
             add.setForeground(0, QColor(getattr(self, "pane_colors", DARK)["textDim"]))
@@ -4271,6 +4836,26 @@ class Explorer(QMainWindow):
                 m.addAction(theme_icon("window-unpin"), "Vom Schnellzugriff lösen", lambda: self.unpin(path))
             if path == TRASH_FILES:
                 m.addAction(theme_icon("trash-empty"), "Papierkorb leeren", self.empty_trash)
+            real = isinstance(path, str) and path not in (THIS_PC, TRASH_FILES) and path not in VIRTUAL \
+                and os.path.isdir(path)
+            if real:
+                # Wie in der Dateiliste: Ausschneiden, Kopieren, Einfügen …
+                is_root = path in ("/", HOME) or os.path.ismount(path) or path in self._personal_dirs()
+                m.addSeparator()
+                a = m.addAction(theme_icon("edit-cut"), "Ausschneiden", lambda: self._set_clipboard(True, [path]))
+                a.setEnabled(not is_root)
+                m.addAction(theme_icon("edit-copy"), "Kopieren", lambda: self._set_clipboard(False, [path]))
+                md = QGuiApplication.clipboard().mimeData()
+                a = m.addAction(theme_icon("edit-paste"), "Einfügen", lambda: self.paste(path))
+                a.setEnabled(bool(md and md.hasUrls()) and os.access(path, os.W_OK))
+                m.addAction(theme_icon("edit-copy-path", "edit-copy"), "Als Pfad kopieren",
+                            lambda: QGuiApplication.clipboard().setText(path))
+                if not is_root:
+                    m.addAction(theme_icon("edit-rename"), "Umbenennen", lambda: self.rename_folder_dialog(path))
+                    m.addAction(theme_icon("edit-delete"), "Löschen",
+                                lambda: (self.trash([path]), QTimer.singleShot(400, self.refresh_tree)))
+                if not item.data(0, PIN_ROLE) and path not in self.pinned():
+                    m.addAction(theme_icon("window-pin", "pin"), "An Schnellzugriff anheften", lambda: self.pin(path))
             m.addSeparator()
             m.addAction(theme_icon("document-properties"), "Eigenschaften", lambda: self.properties([path]))
         elif item.data(0, HEADER_ROLE) and item.text(0) == "Netzwerk":
@@ -4298,6 +4883,7 @@ class Explorer(QMainWindow):
         v.installEventFilter(self)
         v.viewport().installEventFilter(self)
         v._band = RubberBand(v)                   # sichtbarer Auswahlrahmen
+        v._slow = SlowRename(self, v)             # Umbenennen per zweitem, langsamem Klick
         v.setItemDelegate(CheckDelegate(self, v))  # Kontrollkästchen (Option)
         v.setMouseTracking(True)
 
@@ -4422,6 +5008,9 @@ class Explorer(QMainWindow):
         sc("Ctrl+V", self.paste)
         sc("F2", self.rename)
         sc("Ctrl+Z", self.undo)
+        sc("Ctrl+Y", self.redo)
+        sc("Ctrl+D", self.duplicate)
+        sc("Ctrl+Shift+Z", self.redo)
         sc("Delete", self.trash)
         sc("Shift+Delete", self.delete_permanently)
         sc("Ctrl+A", self.select_all)
@@ -4463,8 +5052,17 @@ class Explorer(QMainWindow):
         c.update(mainwin=c["window"], central=c["window"], statusbg=c["window"], tabsel=c["bar"],
                  topfield=c["field"], topborder=c["fieldBorder"],
                  divider=c["border"] if cfg["dividers"] else "transparent",
-                 cborder=f"1px solid {c['border']}" if self.frameless and not self.isMaximized() else "none")
+                 cborder="none")
+        if getattr(self, "frame_overlay", None):
+            self.frame_overlay.color = QColor(c["border"])
+            self.frame_overlay.update()
         ICON_PREFS["neoNav"] = cfg["neoNavIcons"]
+        if ICON_PREFS.get("neoMedia") != cfg["neoMediaIcons"]:
+            ICON_PREFS["neoMedia"] = cfg["neoMediaIcons"]
+            NEO_MEDIA.set_theme("Neo11-Silber" if cfg["neoMediaIcons"] and icon_theme_installed("Neo11-Silber") else None)
+            if hasattr(self, "icon_provider"):
+                self.icon_provider.cache.clear()
+                self.fs.setIconProvider(self.icon_provider)
         if self.glass:
             # Eine durchgehende, durchscheinende Fläche: nur das Fenster malt, alles andere ist durchsichtig
             a = max(0.3, min(1.0, cfg["glassOpacity"] / 100))
@@ -4538,6 +5136,9 @@ class Explorer(QMainWindow):
             filt |= QDir.Hidden
         if self.fs.filter() != filt:
             self.fs.setFilter(filt)
+        if self.proxy.show_hidden != cfg["showHidden"]:
+            self.proxy.show_hidden = cfg["showHidden"]
+            self.proxy.invalidateFilter()
         self.statusw.setVisible(cfg["statusBar"])
         self.preview.setVisible(cfg["previewPane"])
         self.btn_preview.setChecked(cfg["previewPane"])
@@ -5165,15 +5766,10 @@ class Explorer(QMainWindow):
         md = QGuiApplication.clipboard().mimeData()
         self.btn_paste.setEnabled(bool(md and md.hasUrls()) and writable)
         if hasattr(self, "act_undo"):
-            st = getattr(self, "undo_stack", [])
-            self.act_undo.setEnabled(bool(st))
-            if st:
-                kind, items = st[-1]
-                what = {"move": "Verschieben", "copy": "Kopieren", "rename": "Umbenennen", "new": "Erstellen",
-                        "trash": "Löschen"}.get(kind, "")
-                self.act_undo.setText(f"Rückgängig: {what}" + (f" ({len(items)} Elemente)" if len(items) > 1 else ""))
-            else:
-                self.act_undo.setText("Rückgängig")
+            for act, st, word in ((self.act_undo, getattr(self, "undo_stack", []), "Rückgängig"),
+                                  (self.act_redo, getattr(self, "redo_stack", []), "Wiederholen")):
+                act.setEnabled(bool(st))
+                act.setText(self.undo_label(word, st))
 
     def update_preview(self, *_):
         if not hasattr(self, "preview") or not self.cfg["previewPane"] or self.current == THIS_PC:
@@ -5232,8 +5828,19 @@ class Explorer(QMainWindow):
                                     f"{LOCALE.toString(QFileInfo(p).lastModified(), 'dd.MM.yyyy HH:mm')}")
 
     # ── Zwischenablage ──
-    def _set_clipboard(self, cut):
-        paths = self.selected_paths()
+    def sidebar_folder(self):
+        """Ordner, der in der Navigation markiert ist – nur wenn die Navigation den Fokus hat."""
+        if not hasattr(self, "sidebar") or not self.sidebar.hasFocus():
+            return None
+        it = self.sidebar.currentItem()
+        p = it.data(0, Qt.UserRole) if it else None
+        if isinstance(p, str) and p not in (THIS_PC, TRASH_FILES) and p not in VIRTUAL and os.path.isdir(p):
+            return p
+        return None
+
+    def _set_clipboard(self, cut, paths=None):
+        sp = self.sidebar_folder()
+        paths = paths if isinstance(paths, list) else ([sp] if sp else self.selected_paths())
         if not paths:
             return
         md = QMimeData()
@@ -5268,6 +5875,8 @@ class Explorer(QMainWindow):
         if self.crumb.edit.hasFocus():
             self.crumb.edit.paste()
             return
+        if not isinstance(target, str):
+            target = self.sidebar_folder()
         md = QGuiApplication.clipboard().mimeData()
         if not md or not md.hasUrls() or (not os.path.isdir(self.current) and not isinstance(target, str)):
             return
@@ -5284,11 +5893,47 @@ class Explorer(QMainWindow):
         target = target or self.current
         if not target or target == THIS_PC or not os.path.isdir(target):
             return False
+        kind = drop_kind(mime)
+        if kind == "ark":
+            if not ark_extract_to(mime, target):
+                QMessageBox.warning(self, APP_NAME, "Ark konnte nicht erreicht werden.")
+                return False
+            self.status.setText("Ark entpackt …")
+            QTimer.singleShot(1500, self.refresh_tree)
+            return True
+        if kind == "portal":
+            files = portal_files(mime)
+            if files:
+                QTimer.singleShot(0, lambda: self.transfer(files, target, False))
+                return True
+            return False
+        if kind == "image":
+            img = mime.imageData()
+            path = unique_path(target, "Bild.png")
+            QTimer.singleShot(0, lambda: (img.save(path, "PNG"), self.push_undo(("new", [path]))))
+            return True
+        if kind == "text":
+            text = mime.text()
+            path = unique_path(target, "Text.txt")
+            def write(path=path, text=text):
+                try:
+                    Path(path).write_text(text)
+                    self.push_undo(("new", [path]))
+                except OSError as e:
+                    QMessageBox.warning(self, APP_NAME, str(e))
+            QTimer.singleShot(0, write)
+            return True
+        remote = [u for u in mime.urls() if not u.isLocalFile() and not u.isEmpty()]
+        if remote and KIOCLIENT:
+            # smb://, sftp://, mtp://, http(s):// … → KIO lädt herunter bzw. kopiert
+            run_detached(kio("copy", *[u.toString() for u in remote], QUrl.fromLocalFile(target + "/").toString()))
+            self.status.setText(f"{len(remote)} Element{'e' if len(remote) != 1 else ''} werden übertragen …")
+            QTimer.singleShot(2500, self.refresh_tree)
         sources = [u.toLocalFile() for u in mime.urls() if u.isLocalFile() and os.path.lexists(u.toLocalFile())]
         sources = [p for p in sources if os.path.abspath(os.path.dirname(p.rstrip("/"))) != os.path.abspath(target)
                    or QGuiApplication.keyboardModifiers() & Qt.ControlModifier]
         if not sources:
-            return False
+            return bool(remote)
         mods = QGuiApplication.keyboardModifiers()
         if mods & Qt.ControlModifier:
             move = False
@@ -5352,6 +5997,12 @@ class Explorer(QMainWindow):
         if choice is None:
             return None
         return (choice,) if apply_all.isChecked() else choice
+
+    @property
+    def copy_window(self):
+        if self._copy_window is None:
+            self._copy_window = CopyWindow(self, self.engine)
+        return self._copy_window
 
     def run_jobs(self, jobs, move):
         target = os.path.dirname(jobs[0][1])
@@ -5637,6 +6288,9 @@ class Explorer(QMainWindow):
     def rename(self):
         if self.search.hasFocus() or self.crumb.edit.hasFocus():
             return
+        sp = self.sidebar_folder()
+        if sp:
+            return self.rename_folder_dialog(sp)
         sel = self.selected_paths()
         if len(sel) > 1:
             return self.rename_many(sel)
@@ -5646,6 +6300,28 @@ class Explorer(QMainWindow):
         v = self.view()
         v.setCurrentIndex(idx)
         v.edit(idx)
+
+    def rename_folder_dialog(self, path):
+        """Ordner aus der Navigation umbenennen (kleines Eingabefenster)."""
+        from PySide6.QtWidgets import QInputDialog
+        old = os.path.basename(path.rstrip("/"))
+        name, ok = QInputDialog.getText(self, "Umbenennen", "Neuer Name:", text=old)
+        name = name.strip().replace("/", "_") if ok else ""
+        if not name or name == old:
+            return
+        new = os.path.join(os.path.dirname(path.rstrip("/")), name)
+        if os.path.lexists(new):
+            QMessageBox.warning(self, APP_NAME, f"„{name}“ gibt es hier schon.")
+            return
+        try:
+            os.rename(path, new)
+        except OSError as e:
+            QMessageBox.warning(self, APP_NAME, f"Umbenennen nicht möglich:\n\n{e}")
+            return
+        self.push_undo(("rename", [(path, new)]))
+        if self.current == path or self.current.startswith(path.rstrip("/") + "/"):
+            self.navigate(new + self.current[len(path):], add=False)
+        self.refresh_tree()
 
     def rename_many(self, paths):
         """Mehrere Elemente auf einmal umbenennen: „Name (1).ext“, „Name (2).ext“ … wie Windows."""
@@ -5673,11 +6349,22 @@ class Explorer(QMainWindow):
             QMessageBox.warning(self, APP_NAME, "\n".join(errors))
 
     # ── Rückgängig (Strg+Z) ──
+    UNDO_WORDS = {"move": "Verschieben", "copy": "Kopieren", "rename": "Umbenennen", "new": "Erstellen",
+                  "trash": "Löschen"}
+
+    def undo_label(self, word, stack):
+        if not stack:
+            return word
+        kind, items = stack[-1]
+        return f"{word}: {self.UNDO_WORDS.get(kind, '')}" + (f" ({len(items)} Elemente)" if len(items) > 1 else "")
+
     def push_undo(self, entry):
         if getattr(self, "_undoing", False):
             return
         self.undo_stack.append(entry)
         del self.undo_stack[:-50]
+        if not getattr(self, "_redoing", False):
+            self.redo_stack = []           # neue Aktion → Wiederholen nicht mehr möglich
         self.update_actions()
 
     def _on_renamed(self, folder, old, new):
@@ -5685,44 +6372,96 @@ class Explorer(QMainWindow):
             return
         self.push_undo(("rename", [(os.path.join(folder, old), os.path.join(folder, new))]))
 
-    def undo(self):
+    def _history_step(self, redo):
+        """Rückgängig bzw. Wiederholen. Fehler werden gemeldet, nie ein Absturz."""
         if self.search.hasFocus() or self.crumb.edit.hasFocus():
             return
-        if not self.undo_stack:
+        src_stack = self.redo_stack if redo else self.undo_stack
+        if not src_stack:
             return
-        kind, items = self.undo_stack.pop()
+        kind, items = src_stack.pop()
         errors = []
         self._undoing = True
         try:
             if kind in ("move", "rename"):
-                for src, dst in reversed(items):
+                pairs = items if redo else [(d, s) for s, d in reversed(items)]
+                for frm, to in pairs:
                     try:
-                        if os.path.lexists(src):
-                            raise OSError("Am ursprünglichen Ort existiert bereits ein Element")
-                        shutil.move(dst, src)
-                    except OSError as e:
-                        errors.append(f"{os.path.basename(dst)}: {e}")
-            elif kind in ("copy", "new"):
-                paths = [d for _s, d in items] if kind == "copy" else items
-                paths = [p for p in paths if os.path.lexists(p)]
-                if paths:
-                    self.trash(paths, record=False)
+                        if not os.path.lexists(frm):
+                            raise OSError("Element nicht mehr vorhanden")
+                        if os.path.lexists(to):
+                            raise OSError("Am Ziel existiert bereits ein Element")
+                        shutil.move(frm, to)
+                    except Exception as e:  # noqa: BLE001
+                        errors.append(f"{os.path.basename(frm)}: {e}")
+            elif kind == "copy":
+                if redo:
+                    for frm, to in items:
+                        try:
+                            if os.path.lexists(to):
+                                raise OSError("Am Ziel existiert bereits ein Element")
+                            if os.path.isdir(frm) and not os.path.islink(frm):
+                                shutil.copytree(frm, to, symlinks=True)
+                            else:
+                                shutil.copy2(frm, to, follow_symlinks=False)
+                        except Exception as e:  # noqa: BLE001
+                            errors.append(f"{os.path.basename(frm)}: {e}")
+                else:
+                    paths = [d for _s, d in items if os.path.lexists(d)]
+                    if paths:
+                        self.trash(paths, record=False, confirm=False)
+            elif kind == "new":
+                if redo:
+                    for p in items:
+                        try:
+                            if not restore_from_trash(p):
+                                errors.append(f"{os.path.basename(p)}: im Papierkorb nicht gefunden")
+                        except Exception as e:  # noqa: BLE001
+                            errors.append(f"{os.path.basename(p)}: {e}")
+                else:
+                    paths = [p for p in items if os.path.lexists(p)]
+                    if paths:
+                        self.trash(paths, record=False, confirm=False)
             elif kind == "trash":
-                for orig in items:
-                    try:
-                        if not restore_from_trash(orig):
-                            errors.append(f"{os.path.basename(orig)}: im Papierkorb nicht gefunden")
-                    except OSError as e:
-                        errors.append(f"{os.path.basename(orig)}: {e}")
+                if redo:
+                    paths = [p for p in items if os.path.lexists(p)]
+                    if paths:
+                        self.trash(paths, record=False, confirm=False)
+                else:
+                    for orig in items:
+                        try:
+                            if not restore_from_trash(orig):
+                                errors.append(f"{os.path.basename(orig)}: im Papierkorb nicht gefunden")
+                        except Exception as e:  # noqa: BLE001
+                            errors.append(f"{os.path.basename(orig)}: {e}")
+        except Exception as e:  # noqa: BLE001
+            errors.append(str(e))
         finally:
             self._undoing = False
-        self.refresh_tree()
+        (self.undo_stack if redo else self.redo_stack).append((kind, items))
+        try:
+            self.refresh_tree()
+            self.fs_refresh_current()
+        except Exception:  # noqa: BLE001
+            pass
         self.update_actions()
         self.update_status()
         if errors:
-            QMessageBox.warning(self, APP_NAME, "Rückgängig nicht vollständig möglich:\n\n" + "\n".join(errors[:15]))
+            QMessageBox.warning(self, APP_NAME, ("Wiederholen" if redo else "Rückgängig") +
+                                " nicht vollständig möglich:\n\n" + "\n".join(errors[:15]))
 
-    def trash(self, paths=None, record=True):
+    def undo(self):
+        self._history_step(False)
+
+    def redo(self):
+        self._history_step(True)
+
+    def fs_refresh_current(self):
+        """Ansicht nach Rückgängig/Wiederholen sicher auffrischen."""
+        if self.current in VIRTUAL:
+            self.results.prune()
+
+    def trash(self, paths=None, record=True, confirm=True):
         if self.search.hasFocus() or self.crumb.edit.hasFocus():
             return
         paths = paths if isinstance(paths, list) else self.selected_paths()
@@ -5732,7 +6471,7 @@ class Explorer(QMainWindow):
             return self.delete_permanently(paths)
         if is_network(paths[0]):
             return self.delete_permanently(paths, network=True)
-        if self.cfg["confirmTrash"]:
+        if self.cfg["confirmTrash"] and confirm:
             what = f"„{os.path.basename(paths[0])}“" if len(paths) == 1 else f"diese {len(paths)} Elemente"
             if QMessageBox.question(self, "In den Papierkorb", f"Möchten Sie {what} in den Papierkorb verschieben?",
                                     QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes) != QMessageBox.Yes:
@@ -5788,6 +6527,12 @@ class Explorer(QMainWindow):
             subprocess.run(["gio", "trash", "--empty"])
 
     # ── Schnellzugriff ──
+    def _personal_dirs(self):
+        loc = QStandardPaths.writableLocation
+        return {loc(x) for x in (QStandardPaths.DesktopLocation, QStandardPaths.DownloadLocation,
+                                 QStandardPaths.DocumentsLocation, QStandardPaths.PicturesLocation,
+                                 QStandardPaths.MusicLocation, QStandardPaths.MoviesLocation)}
+
     def pin(self, path):
         pins = self.pinned()
         if path not in pins:
@@ -5839,7 +6584,9 @@ class Explorer(QMainWindow):
                 m.addAction(theme_icon("window-new"), "In neuem Fenster öffnen", lambda: self.new_window(first))
                 if first not in self.pinned():
                     m.addAction(theme_icon("window-pin"), "An Schnellzugriff anheften", lambda: self.pin(first))
-                m.addAction(theme_icon("utilities-terminal"), "Im Terminal öffnen", lambda: self.open_terminal(first))
+                if "terminal" in self.cfg["ctxItems"].split(","):
+                    m.addAction(theme_icon("utilities-terminal"), "Im Terminal öffnen", lambda: self.open_terminal(first))
+            self.dolphin_menu(m, sel)
             m.addSeparator()
             m.addAction(theme_icon("edit-cut"), "Ausschneiden", self.cut)
             m.addAction(theme_icon("edit-copy"), "Kopieren", self.copy)
@@ -5873,11 +6620,22 @@ class Explorer(QMainWindow):
             view_m.addAction(self.act_ext)
             view_m.addAction(self.act_preview)
             m.addMenu(self.group_menu)
+            if self.undo_stack or self.redo_stack:
+                m.addSeparator()
+                if self.undo_stack:
+                    m.addAction(theme_icon("edit-undo"), self.undo_label("Rückgängig", self.undo_stack), self.undo)
+                if self.redo_stack:
+                    m.addAction(theme_icon("edit-redo"), self.undo_label("Wiederholen", self.redo_stack), self.redo)
             m.addAction(theme_icon("view-refresh"), "Aktualisieren", self.refresh)
             m.addSeparator()
             if self.current not in self.pinned() and self.current != HOME:
                 m.addAction(theme_icon("window-pin"), "An Schnellzugriff anheften", lambda: self.pin(self.current))
-            m.addAction(theme_icon("utilities-terminal"), "Im Terminal öffnen", self.open_terminal)
+            if "terminal" in self.cfg["ctxItems"].split(","):
+                m.addAction(theme_icon("utilities-terminal"), "Im Terminal öffnen", self.open_terminal)
+            if "hide" in self.cfg["dolphinItems"].split(",") and os.path.exists(os.path.join(self.current, ".hidden")) \
+                    and self.proxy.hidden_names(self.current):
+                m.addAction(theme_icon("view-visible", "visibility"), "Ausgeblendete Elemente wieder einblenden …",
+                            self.unhide_dialog)
             m.addAction(theme_icon("document-properties"), "Eigenschaften", lambda: self.properties([self.current]))
         m.exec(view.viewport().mapToGlobal(pos))
 
@@ -5948,6 +6706,7 @@ class Explorer(QMainWindow):
             if "copypath" in items and one:
                 m.addAction(theme_icon("edit-copy-path", "edit-copy"), "Als Pfad kopieren",
                             lambda: QGuiApplication.clipboard().setText(remote_url(first) or first))
+            self.dolphin_menu(m, sel)
             if "properties" in items:
                 m.addAction(theme_icon("document-properties"), "Eigenschaften", self.properties)
         else:
@@ -5965,6 +6724,12 @@ class Explorer(QMainWindow):
             sort_m.addAction(self.act_asc)
             sort_m.addAction(self.act_desc)
             m.addMenu(self.group_menu)
+            if self.undo_stack or self.redo_stack:
+                m.addSeparator()
+                if self.undo_stack:
+                    m.addAction(theme_icon("edit-undo"), self.undo_label("Rückgängig", self.undo_stack), self.undo)
+                if self.redo_stack:
+                    m.addAction(theme_icon("edit-redo"), self.undo_label("Wiederholen", self.redo_stack), self.redo)
             m.addAction(theme_icon("view-refresh"), "Aktualisieren", self.refresh)
             if "terminal" in items:
                 m.addAction(theme_icon("utilities-terminal"), "Im Terminal öffnen", self.open_terminal)
@@ -5974,6 +6739,220 @@ class Explorer(QMainWindow):
         m.addAction(theme_icon("view-more-horizontal-symbolic", "view-more-symbolic", "overflow-menu"),
                     "Weitere Optionen anzeigen", lambda: QTimer.singleShot(0, lambda: self._ctx_more(view, pos)))
         m.exec(gpos)
+
+    # ── Funktionen aus Dolphins Kontextmenü ──
+    def dolphin_menu(self, m, sel):
+        items = set(self.cfg["dolphinItems"].split(","))
+        if not sel or not items:
+            return
+        first = sel[0]
+        one = len(sel) == 1
+        files = [p for p in sel if os.path.isfile(p)]
+        added = []
+
+        def act(*a):
+            added.append(1)
+            return m.addAction(*a)
+        m.addSeparator()
+        if "duplicate" in items and os.access(os.path.dirname(first.rstrip("/")) or "/", os.W_OK):
+            act(theme_icon("edit-duplicate", "edit-copy"), "Duplizieren", self.duplicate)
+        for key, label, move in (("copyto", "Kopieren nach", False), ("moveto", "Verschieben nach", True)):
+            if key in items:
+                sub = m.addMenu(theme_icon("go-jump" if move else "edit-copy", "folder"), label)
+                self._fill_target_menu(sub, sel, move)
+                added.append(1)
+        if "share" in items:
+            sub = QMenu("Teilen", m)
+            sub.setIcon(theme_icon("document-share", "emblem-shared-symbolic", "send-to"))
+            self._fill_share_menu(sub, files)
+            if sub.actions():
+                m.addMenu(sub)
+                added.append(1)
+        if "hide" in items:
+            folder = os.path.dirname(first.rstrip("/"))
+            hidden = self.proxy.hidden_names(folder)
+            names = [os.path.basename(p.rstrip("/")) for p in sel]
+            if all(n in hidden for n in names):
+                act(theme_icon("view-visible", "visibility"), "Einblenden", lambda: self.set_hidden(sel, False))
+            elif not all(n.startswith(".") for n in names):
+                act(theme_icon("view-hidden", "hint"), "Ausblenden", lambda: self.set_hidden(sel, True))
+        if "tags" in items and xattr_supported(first):
+            sub = m.addMenu(theme_icon("rating", "starred-symbolic", "tag"), "Bewertung und Schlagwörter")
+            cur = get_rating(first) if one else -1
+            for n in range(6):
+                a = sub.addAction(("★" * n + "☆" * (5 - n)) if n else "Keine Bewertung",
+                                  lambda n=n: self.set_rating(sel, n))
+                a.setCheckable(True)
+                a.setChecked(cur == n)
+            sub.addSeparator()
+            sub.addAction(theme_icon("tag", "bookmark-new"), "Schlagwörter …", lambda: self.edit_tags(sel))
+            added.append(1)
+        if "compare" in items and len(files) == 2:
+            act(theme_icon("kompare", "document-compare", "edit-find-replace"), "Dateien vergleichen",
+                lambda: self.compare_files(files[0], files[1]))
+        if "checksum" in items and one and os.path.isfile(first):
+            act(theme_icon("document-encrypted", "security-high", "dialog-password"), "Prüfsumme berechnen …",
+                lambda: ChecksumDialog(self, first).show())
+        if "places" in items and one and os.path.isdir(first):
+            act(theme_icon("bookmark-new", "list-add"), "Zu Orten hinzufügen", lambda: self.add_to_places(first))
+
+    def duplicate(self):
+        if self.search.hasFocus() or self.crumb.edit.hasFocus():
+            return
+        sel = self.selected_paths()
+        jobs = []
+        for p in sel:
+            folder = os.path.dirname(p.rstrip("/"))
+            name = os.path.basename(p.rstrip("/"))
+            stem, ext = (name, "") if os.path.isdir(p) else os.path.splitext(name)
+            dst = unique_path(folder, f"{stem} (Kopie){ext}")
+            jobs.append((p, dst))
+        if jobs:
+            self.run_jobs(jobs, False)
+
+    def _recent_targets(self):
+        return [p for p in self.cfg["recentTargets"].split("|") if p and os.path.isdir(p)]
+
+    def _remember_target(self, path):
+        lst = [path] + [p for p in self._recent_targets() if p != path]
+        self.cfg["recentTargets"] = "|".join(lst[:8])
+
+    def _fill_target_menu(self, sub, sel, move):
+        def go(target):
+            self._remember_target(target)
+            self.transfer(list(sel), target, move)
+        recent = self._recent_targets()
+        for p in recent:
+            sub.addAction(theme_icon("folder"), title_for(p) if p == HOME else p.replace(HOME, "~", 1),
+                          lambda p=p: go(p))
+        if recent:
+            sub.addSeparator()
+        loc = QStandardPaths.writableLocation
+        std = [("Persönlicher Ordner", HOME, "user-home"), ("Desktop", loc(QStandardPaths.DesktopLocation), "user-desktop"),
+               ("Dokumente", loc(QStandardPaths.DocumentsLocation), "folder-documents"),
+               ("Downloads", loc(QStandardPaths.DownloadLocation), "folder-download"),
+               ("Bilder", loc(QStandardPaths.PicturesLocation), "folder-pictures"),
+               ("Musik", loc(QStandardPaths.MusicLocation), "folder-music"),
+               ("Videos", loc(QStandardPaths.MoviesLocation), "folder-videos")]
+        for label, p, icon in std:
+            if p and os.path.isdir(p) and (p == HOME or p != HOME):
+                sub.addAction(theme_icon(icon, "folder"), label, lambda p=p: go(p))
+        drives = [st.rootPath() for st in QStorageInfo.mountedVolumes()
+                  if st.isValid() and st.isReady() and st.rootPath().startswith(("/mnt/", "/run/media/", "/media/"))]
+        if drives:
+            sub.addSeparator()
+            for p in sorted(drives):
+                sub.addAction(theme_icon("drive-harddisk"), os.path.basename(p) or p, lambda p=p: go(p))
+        sub.addSeparator()
+
+        def choose():
+            from PySide6.QtWidgets import QFileDialog
+            d = QFileDialog.getExistingDirectory(self, "Ziel wählen", self.current if os.path.isdir(self.current) else HOME)
+            if d:
+                go(d)
+        sub.addAction(theme_icon("folder-open"), "Ordner wählen …", choose)
+
+    def _fill_share_menu(self, sub, files):
+        if not files:
+            return
+        kc = shutil.which("kdeconnect-cli")
+        if kc:
+            try:
+                r = subprocess.run([kc, "-a", "--id-name-only"], capture_output=True, text=True, timeout=4)
+                devices = [l.split(" ", 1) for l in r.stdout.splitlines() if " " in l]
+            except (OSError, subprocess.SubprocessError):
+                devices = []
+            for dev_id, name in devices:
+                sub.addAction(theme_icon("kdeconnect", "smartphone", "phone"), f"An {name} senden",
+                              lambda d=dev_id: [run_detached([kc, "-d", d, "--share", f]) for f in files])
+            if not devices:
+                a = sub.addAction(theme_icon("kdeconnect", "smartphone"), "KDE Connect: kein Gerät erreichbar")
+                a.setEnabled(False)
+        xe = shutil.which("xdg-email")
+        if xe:
+            args = [xe]
+            for f in files:
+                args += ["--attach", f]
+            sub.addAction(theme_icon("mail-message-new", "mail-send"), "Per E-Mail senden", lambda: run_detached(args))
+
+    def set_hidden(self, paths, hide):
+        by_dir = {}
+        for p in paths:
+            by_dir.setdefault(os.path.dirname(p.rstrip("/")), []).append(os.path.basename(p.rstrip("/")))
+        for folder, names in by_dir.items():
+            f = os.path.join(folder, ".hidden")
+            cur = []
+            try:
+                cur = [l.rstrip("\n") for l in open(f, errors="replace") if l.strip()]
+            except OSError:
+                pass
+            new = (cur + [n for n in names if n not in cur]) if hide else [n for n in cur if n not in names]
+            try:
+                if new:
+                    Path(f).write_text("\n".join(new) + "\n")
+                elif os.path.exists(f):
+                    os.remove(f)
+            except OSError as e:
+                QMessageBox.warning(self, APP_NAME, f"Ausblenden nicht möglich:\n\n{e}")
+                return
+        self.proxy._hidden_cache.clear()
+        self.proxy.invalidateFilter()
+        self.update_status()
+
+    def unhide_dialog(self):
+        names = sorted(self.proxy.hidden_names(self.current))
+        from PySide6.QtWidgets import QInputDialog
+        item, ok = QInputDialog.getItem(self, "Einblenden", "Welches Element wieder einblenden?",
+                                        ["Alle"] + names, 0, False)
+        if ok and item:
+            targets = names if item == "Alle" else [item]
+            self.set_hidden([os.path.join(self.current, n) for n in targets], False)
+
+    def set_rating(self, paths, stars):
+        for p in paths:
+            try:
+                if stars:
+                    os.setxattr(p, "user.baloo.rating", str(stars * 2).encode())
+                else:
+                    os.removexattr(p, "user.baloo.rating")
+            except OSError:
+                pass
+        self.update_preview()
+
+    def edit_tags(self, paths):
+        from PySide6.QtWidgets import QInputDialog
+        cur = get_tags(paths[0])
+        text, ok = QInputDialog.getText(self, "Schlagwörter", "Schlagwörter (mit Komma trennen):", text=", ".join(cur))
+        if not ok:
+            return
+        tags = [t.strip() for t in text.split(",") if t.strip()]
+        for p in paths:
+            try:
+                if tags:
+                    os.setxattr(p, "user.xdg.tags", ",".join(tags).encode())
+                else:
+                    os.removexattr(p, "user.xdg.tags")
+            except OSError as e:
+                if tags:
+                    QMessageBox.warning(self, APP_NAME, f"Schlagwörter nicht möglich:\n\n{e}")
+                    return
+        self.update_preview()
+
+    def compare_files(self, a, b):
+        for tool in ("kompare", "meld", "kdiff3"):
+            exe = shutil.which(tool)
+            if exe:
+                run_detached([exe, a, b])
+                return
+        DiffDialog(self, a, b).show()
+
+    def add_to_places(self, path):
+        """Ordner in die KDE-Orte (user-places.xbel) aufnehmen – erscheint auch in Dolphin und Dateidialogen."""
+        url = remote_url(path) or QUrl.fromLocalFile(path).toString()
+        ok = add_kde_place(os.path.basename(path.rstrip("/")) or path, url)
+        if not is_network(path):
+            self.pin(path)
+        self.status.setText("Zu den Orten hinzugefügt" if ok else "Zum Schnellzugriff hinzugefügt")
 
     def _ctx_more(self, view, pos):
         self.context_menu(view, pos, classic=True)
@@ -6053,7 +7032,7 @@ class Explorer(QMainWindow):
         if hasattr(self, "sidebar") and obj is self.sidebar.viewport() and t in (QEvent.DragEnter, QEvent.DragMove, QEvent.Drop):
             it = self.sidebar.itemAt(ev.position().toPoint())
             path = it.data(0, Qt.UserRole) if it is not None else None
-            ok = ev.mimeData().hasUrls() and isinstance(path, str) and path != THIS_PC and os.path.isdir(path)
+            ok = can_accept_drop(ev.mimeData()) and isinstance(path, str) and path != THIS_PC and os.path.isdir(path)
             if t == QEvent.Drop:
                 if ok:
                     self.handle_drop(ev.mimeData(), path)
@@ -6062,7 +7041,7 @@ class Explorer(QMainWindow):
                     ev.ignore()
                 QTimer.singleShot(0, self._sync_sidebar)
                 return True
-            if ok or (t == QEvent.DragEnter and ev.mimeData().hasUrls()):
+            if ok or (t == QEvent.DragEnter and can_accept_drop(ev.mimeData())):
                 if ok and it is not None:
                     self.sidebar.setCurrentItem(it)   # Ziel hervorheben
                 ev.acceptProposedAction()

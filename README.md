@@ -14,7 +14,18 @@ Written in Python with PySide6 (Qt 6), German interface.
 
 <sub>Demo screenshots – Neo11 look with [Neo11-Icons](https://github.com/RembrandtZ4/Neo11-Icons) / Demo-Screenshots im Neo11-Look</sub>
 
-## New in 1.2.12 – 1.2.17
+## New in 1.3.0
+
+- **Undo and redo**: Ctrl+Z / Ctrl+Y (or Ctrl+Shift+Z) for move, copy, rename, new and delete – also in the ⋯ menu and the context menu; errors are shown instead of crashing
+- **Rename like Windows**: click an already selected item again after a short pause; the edit field is now solid (the old name no longer shows through)
+- **Navigation pane**: cut, copy, paste, rename and delete folders (keyboard and context menu); network places can be expanded like drives
+- **Drag & drop from other apps**: Ark extracts straight into the target folder, files from network/phone addresses (KIO), pictures and text from the browser, Flatpak apps (portal)
+- **From Dolphin's context menu**, each one can be switched off: duplicate (Ctrl+D), copy to / move to (with recent targets), share (KDE Connect, e-mail), hide/unhide (`.hidden`), rating and tags (Baloo), compare files, checksums (MD5/SHA-1/SHA-256), add to places
+- **Small windows in the Neo look**: copy window, options, checksums and comparison get their own title bar and the translucent surface
+- **Audio and video files** with the own Neo11 icons (blue, with format badge) even when the Win11 icon theme is used – optional
+- Maximizing no longer rebuilds the whole window (no visible redraw)
+
+## New in 1.2.12 – 1.2.23
 
 - **Search in subfolders** like Windows: typing filters the folder at once, a moment later all subfolders are searched (results with their folder, optional)
 - **Recent** (recently opened files) and **Gallery** (all pictures and videos, newest first, more folders can be added) in the navigation pane
@@ -78,7 +89,18 @@ Remove: `sudo pacman -R neo-explorer`
 
 Ein Dateimanager für KDE Plasma, der aussieht und sich bedient wie der Explorer von Windows 11 – im dunklen Neo11-Silber-Look.
 
-## Neu in 1.2.12 – 1.2.17
+## Neu in 1.3.0
+
+- **Rückgängig und Wiederholen**: Strg+Z / Strg+Y (oder Strg+Umschalt+Z) für Verschieben, Kopieren, Umbenennen, Neu und Löschen – auch im ⋯-Menü und im Kontextmenü; Fehler werden gemeldet statt abzustürzen
+- **Umbenennen wie bei Windows**: markiertes Element nach kurzer Pause noch einmal anklicken; das Eingabefeld ist jetzt deckend (der alte Name scheint nicht mehr durch)
+- **Navigation**: Ordner ausschneiden, kopieren, einfügen, umbenennen und löschen (Tastatur und Kontextmenü); Netzwerkorte lassen sich wie Laufwerke aufklappen
+- **Drag & Drop aus anderen Programmen**: Ark entpackt direkt in den Zielordner, Dateien von Netzwerk-/Handy-Adressen (KIO), Bilder und Text aus dem Browser, Flatpak-Programme (Portal)
+- **Aus Dolphins Kontextmenü**, jeweils abschaltbar: Duplizieren (Strg+D), Kopieren nach / Verschieben nach (mit zuletzt benutzten Zielen), Teilen (KDE Connect, E-Mail), Ausblenden/Einblenden (`.hidden`), Bewertung und Schlagwörter (Baloo), Dateien vergleichen, Prüfsummen (MD5/SHA-1/SHA-256), Zu Orten hinzufügen
+- **Kleine Fenster im Neo-Look**: Kopierfenster, Optionen, Prüfsumme und Vergleich mit eigener Titelleiste und durchscheinender Fläche
+- **Audio- und Videodateien** mit den eigenen Neo11-Symbolen (blau, mit Formatkürzel), auch wenn das Win11-Symbolpaket aktiv ist – abschaltbar
+- Maximieren baut nicht mehr das ganze Fenster neu auf (kein sichtbares Nachzeichnen)
+
+## Neu in 1.2.12 – 1.2.23
 
 - **Suche in Unterordnern** wie bei Windows: Tippen filtert sofort den Ordner, kurz danach werden alle Unterordner durchsucht (Treffer mit Ordner, abschaltbar)
 - **Zuletzt verwendet** (zuletzt geöffnete Dateien) und **Katalog** (alle Bilder und Videos, neueste zuerst, weitere Ordner hinzufügbar) in der Navigation
