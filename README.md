@@ -16,6 +16,7 @@ Written in Python with PySide6 (Qt 6), German interface.
 
 ## New in 1.3.1
 
+- 1.3.2: after Trash, Recent, Gallery or a search the folder view comes back again (was empty)
 - **New views**: **Gallery** (big picture on top, thumbnail strip below), **Columns** (like the macOS Finder) and **Timeline** (grouped by date, with a jump bar) – in the "View" menu, each one optional
 - **One zoom for everything**: the slider and Ctrl+wheel step through all views (details → list → small to huge icons); the details view grows first, up to thumbnails
 - **Full per-folder views**: sorting, grouping, columns and widths are remembered per folder; folder types like Windows ("Optimize folder for" pictures, videos, music, documents, also detected automatically), "Apply to subfolders", reset
@@ -108,6 +109,7 @@ Ein Dateimanager für KDE Plasma, der aussieht und sich bedient wie der Explorer
 
 ## Neu in 1.3.1
 
+- 1.3.2: Nach Papierkorb, Zuletzt verwendet, Katalog oder einer Suche erscheint der Ordner wieder (war leer)
 - **Neue Ansichten**: **Galerie** (großes Bild oben, Vorschaubilder darunter), **Spalten** (wie der macOS-Finder) und **Zeitleiste** (nach Datum gruppiert, mit Sprungleiste) – im Menü „Anzeigen“, einzeln abschaltbar
 - **Ein Zoom für alles**: Regler unten und Strg+Mausrad laufen durch alle Ansichten (Details → Liste → kleine bis riesige Symbole); die Detailansicht wird vorher selbst größer, bis hin zu Vorschaubildern
 - **Ansicht je Ordner vollständig**: Sortierung, Gruppierung, Spalten und Breiten werden pro Ordner gemerkt; Ordnertypen wie bei Windows („Ordner optimieren für“ Bilder, Videos, Musik, Dokumente, auch automatisch erkannt), „Ansicht auf Unterordner anwenden“, Zurücksetzen

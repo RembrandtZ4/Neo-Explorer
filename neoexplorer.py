@@ -32,7 +32,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComb
 
 APP_NAME = "Neo Explorer"
 APP_ID = "neoexplorer"
-VERSION = "1.3.1"
+VERSION = "1.3.2"
 
 LOCALE = QLocale(QLocale.German, QLocale.Germany)
 MIME_DB = QMimeDatabase()
@@ -6781,6 +6781,8 @@ class Explorer(QMainWindow):
             self._update_zoom_visibility()
             return
         self.results.clear()
+        if self.views.currentWidget() is self.results:
+            self.views.setCurrentWidget(self.details)   # Ergebnisliste verlassen, sonst bliebe sie vorn
         if path == THIS_PC:
             self.drives.fill()
             self.views.setCurrentWidget(self.drives)
