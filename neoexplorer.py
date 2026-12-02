@@ -32,7 +32,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComb
 
 APP_NAME = "Neo Explorer"
 APP_ID = "neoexplorer"
-VERSION = "1.3.2"
+VERSION = "1.3.3"
 
 LOCALE = QLocale(QLocale.German, QLocale.Germany)
 MIME_DB = QMimeDatabase()
@@ -4014,9 +4014,21 @@ class ResultsPage(QWidget):
 
     def clear(self):
         self.stop()
-        self.model.removeRows(0, self.model.rowCount())
-        self.items = {}
-        self.filter.setFilterFixedString("")
+        # Auswahl-Signale ruhig stellen: sonst ruft update_status → prune() mitten im Leeren erneut removeRows
+        # auf (das ließ Neo Explorer beim Wiederherstellen aus dem Papierkorb abstürzen)
+        self._busy = True
+        sms = [v.selectionModel() for v in (self.tree, self.grid)]
+        for sm in sms:
+            sm.blockSignals(True)
+            sm.clear()
+        try:
+            self.model.removeRows(0, self.model.rowCount())
+            self.items = {}
+            self.filter.setFilterFixedString("")
+        finally:
+            for sm in sms:
+                sm.blockSignals(False)
+            self._busy = False
 
     def start(self, mode, roots=None, text=""):
         self.clear()
@@ -4171,7 +4183,8 @@ class ResultsPage(QWidget):
         rows = v.selectionModel().selectedRows(0) if v is self.tree else v.selectionModel().selectedIndexes()
         out = []
         for idx in rows:
-            path = self.model.item(self.filter.mapToSource(idx).row(), 0).data(PATH_ROLE)
+            it = self.model.item(self.filter.mapToSource(idx).row(), 0)
+            path = it.data(PATH_ROLE) if it is not None else None
             if path and path not in out:
                 out.append(path)
         return out
@@ -4181,6 +4194,15 @@ class ResultsPage(QWidget):
 
     def prune(self):
         """Gelöschte oder verschobene Einträge entfernen."""
+        if getattr(self, "_busy", False):
+            return
+        self._busy = True
+        try:
+            self._prune()
+        finally:
+            self._busy = False
+
+    def _prune(self):
         for r in reversed(range(self.model.rowCount())):
             p = self.model.item(r, 0).data(PATH_ROLE)
             if not os.path.lexists(p):
@@ -8489,7 +8511,7 @@ class Explorer(QMainWindow):
         """Papierkorb-Symbol in der Navigation voll/leer – über alle Laufwerke."""
         self.update_trash_icon_only()
         if self.current == TRASH and self.views.currentWidget() is self.results:
-            self.results.start(TRASH)
+            QTimer.singleShot(0, lambda: self.results.start(TRASH) if self.current == TRASH else None)
 
     def delete_permanently(self, paths=None, network=False):
         if self.search.hasFocus() or self.crumb.edit.hasFocus():
