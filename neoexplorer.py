@@ -32,7 +32,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComb
 
 APP_NAME = "Neo Explorer"
 APP_ID = "neoexplorer"
-VERSION = "1.3.10"
+VERSION = "1.3.11"
 
 LOCALE = QLocale(QLocale.German, QLocale.Germany)
 MIME_DB = QMimeDatabase()
@@ -1691,7 +1691,7 @@ class RubberBand(QObject):
             opt = QStyleOptionViewItem()
             v.initViewItemOption(opt)
             opt.rect = v.visualRect(idx)
-            v.itemDelegate(idx).initStyleOption(opt, idx)
+            v.itemDelegateForIndex(idx).initStyleOption(opt, idx)
             st = v.style()
             ir = st.subElementRect(QStyle.SE_ItemViewItemDecoration, opt, v)
             tr = st.subElementRect(QStyle.SE_ItemViewItemText, opt, v)
