@@ -32,7 +32,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComb
 
 APP_NAME = "Neo Explorer"
 APP_ID = "neoexplorer"
-VERSION = "1.3.5"
+VERSION = "1.3.6"
 
 LOCALE = QLocale(QLocale.German, QLocale.Germany)
 MIME_DB = QMimeDatabase()
@@ -95,10 +95,6 @@ def placeholder_icon(kind):
     if ic is not None:
         return ic
     size = 256
-    pm = QPixmap(size, size)
-    pm.fill(Qt.transparent)
-    p = QPainter(pm)
-    p.setRenderHint(QPainter.Antialiasing)
     # im Format des späteren Vorschaubilds (Video 16:9, Bild 4:3, PDF hochkant), damit nichts springt
     if kind == "video":
         h = size * 9 / 16
@@ -108,7 +104,6 @@ def placeholder_icon(kind):
         h = size
     pm = QPixmap(size, int(h)) if kind != "pdf" else QPixmap(int(size * 0.72), size)
     pm.fill(Qt.transparent)
-    p.end()
     p = QPainter(pm)
     p.setRenderHint(QPainter.Antialiasing)
     r = QRectF(pm.rect()).adjusted(2, 2, -2, -2)
