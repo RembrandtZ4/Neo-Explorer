@@ -26,13 +26,13 @@ from PySide6.QtGui import (QAbstractFileIconProvider, QColor, QDesktopServices, 
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
                                QBoxLayout, QFileIconProvider, QFileSystemModel, QFormLayout, QFrame, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
                                QColumnView, QListView, QListWidget, QListWidgetItem, QMainWindow, QSizePolicy, QStyle, QMenu, QMessageBox, QPlainTextEdit, QProgressBar, QProgressDialog, QPushButton,
-                               QScrollArea, QSlider, QSpinBox, QSplitter, QStackedWidget, QStyledItemDelegate,
+                               QScrollArea, QScrollBar, QSlider, QSpinBox, QSplitter, QStackedWidget, QStyledItemDelegate,
                                QStyleOptionViewItem, QTabBar, QTabWidget, QToolButton, QTreeView, QTreeWidget, QTreeWidgetItem, QWidgetAction,
                                QVBoxLayout, QWidget)
 
 APP_NAME = "Neo Explorer"
 APP_ID = "neoexplorer"
-VERSION = "1.3.4"
+VERSION = "1.3.5"
 
 LOCALE = QLocale(QLocale.German, QLocale.Germany)
 MIME_DB = QMimeDatabase()
@@ -99,7 +99,19 @@ def placeholder_icon(kind):
     pm.fill(Qt.transparent)
     p = QPainter(pm)
     p.setRenderHint(QPainter.Antialiasing)
-    r = QRectF(8, size * 0.18, size - 16, size * 0.64) if kind != "pdf" else QRectF(size * 0.2, 8, size * 0.6, size - 16)
+    # im Format des späteren Vorschaubilds (Video 16:9, Bild 4:3, PDF hochkant), damit nichts springt
+    if kind == "video":
+        h = size * 9 / 16
+    elif kind == "image":
+        h = size * 3 / 4
+    else:
+        h = size
+    pm = QPixmap(size, int(h)) if kind != "pdf" else QPixmap(int(size * 0.72), size)
+    pm.fill(Qt.transparent)
+    p.end()
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.Antialiasing)
+    r = QRectF(pm.rect()).adjusted(2, 2, -2, -2)
     p.setPen(QPen(QColor(255, 255, 255, 40), 2))
     p.setBrush(QColor(255, 255, 255, 18))
     p.drawRoundedRect(r, 10, 10)
@@ -223,6 +235,7 @@ DEFAULTS = {
     "scrollWidth": 6,
     "scrollWidthHover": 12,
     "scrollAlwaysWide": False,
+    "scrollAutoHide": True,     # Scrollbalken nur beim Scrollen/Überfahren zeigen (wie Windows 11)
     "tabMinWidth": 130,
     "tabMaxWidth": 230,
     "tabHeight": 32,
@@ -248,7 +261,12 @@ DEFAULTS = {
     "dragHint": True,
     "thumbPlaceholder": True,
     "previewWidth": 320,
-    "sliderTrack": "", "sliderFill": "", "sliderHandle": "", "sliderHandleSize": 14, "sliderWidth": 120,
+    "monoSmallIcons": False,
+    "previewInfo": "full",      # full | compact | off – Infos unter der Vorschau
+    "previewAutoplay": False,
+    "previewPlayer": True,
+    "glassBackend": "wayland",  # wayland (KWindowEffects, direkt) | xwayland (bisheriger Weg über X11)      # Videos/Musik in der Vorschau abspielbar (QtMultimedia)    # kleine Win11-Symbole als einfarbige Striche (statt farbig)
+    "sliderTrack": "", "sliderFill": "", "sliderHandle": "", "sliderHandleSize": 12, "sliderWidth": 120,
     "sliderAll": False,   # ruhige Fläche statt großem Dateisymbol, bis das Vorschaubild da ist
     "recentTrack": True,
     "optionsPreview": False,
@@ -373,6 +391,9 @@ QScrollBar:vertical:hover { width: %(sbwh)spx; }
 QScrollBar::handle:vertical { background: %(scroll)s; border-radius: %(sbr)spx; min-height: 30px; }
 QScrollBar::handle:vertical:hover { background: %(scrollHover)s; border-radius: %(sbrh)spx; }
 QScrollBar::handle:vertical:pressed { background: %(scrollPress)s; }
+QScrollBar[neoshow="true"]::handle:vertical, QScrollBar[neoshow="true"]::handle:horizontal,
+QScrollBar:vertical:hover::handle:vertical, QScrollBar:horizontal:hover::handle:horizontal { background: %(scrollShown)s; }
+QScrollBar[neoshow="true"]::handle:vertical:hover, QScrollBar[neoshow="true"]::handle:horizontal:hover { background: %(scrollHover)s; }
 QScrollBar:horizontal { background: transparent; height: %(sbw)spx; margin: 2px; }
 QScrollBar:horizontal:hover { height: %(sbwh)spx; }
 QScrollBar::handle:horizontal { background: %(scroll)s; border-radius: %(sbr)spx; min-width: 30px; }
@@ -507,6 +528,55 @@ def drag_cursor_pixmap(action):
     return pm
 
 
+class ScrollFader(QObject):
+    """Scrollbalken wie Windows 11 erst beim Scrollen/Überfahren einblenden, nach kurzer Zeit wieder aus.
+    Der Griff wird nur durchsichtig – Platz bleibt, nichts springt."""
+
+    def __init__(self, app):
+        super().__init__(app)
+        self.enabled = True
+        self.timers = {}
+        app.installEventFilter(self)
+
+    def eventFilter(self, obj, ev):
+        if ev.type() == QEvent.Show and isinstance(obj, QScrollBar) and not obj.property("neofader"):
+            obj.setProperty("neofader", True)
+            obj.valueChanged.connect(lambda *_a, b=obj: self.flash(b))
+            obj.rangeChanged.connect(lambda *_a, b=obj: self.flash(b, 600))
+        return False
+
+    def flash(self, bar, ms=1100):
+        if not self.enabled:
+            return
+        try:
+            if not bar.property("neoshow"):
+                bar.setProperty("neoshow", True)
+                bar.style().unpolish(bar)
+                bar.style().polish(bar)
+                bar.update()
+            t = self.timers.get(id(bar))
+            if t is None:
+                t = QTimer(bar)
+                t.setSingleShot(True)
+                t.timeout.connect(lambda b=bar: self._hide(b))
+                self.timers[id(bar)] = t
+            t.start(ms)
+        except RuntimeError:
+            pass
+
+    def _hide(self, bar):
+        try:
+            if bar.isSliderDown():
+                self.timers[id(bar)].start(800)
+                return
+            bar.setProperty("neoshow", False)
+            bar.style().unpolish(bar)
+            bar.style().polish(bar)
+            bar.update()
+        except RuntimeError:
+            pass
+
+
 def style_extras(cfg, light, font):
     """Werte für das Stylesheet aus den Optionen: Scrollbalken, Tabs, Seitenleiste."""
     a = max(0.05, min(0.95, cfg["scrollAlpha"] / 100))
@@ -515,7 +585,9 @@ def style_extras(cfg, light, font):
     if cfg["scrollAlwaysWide"]:
         w = wh
     pad = max(2, (cfg["tabHeight"] - 18) // 2)
-    return dict(scroll=f"rgba({base},{a:.2f})", scrollHover=f"rgba({base},{min(0.95, a + 0.2):.2f})",
+    shown = f"rgba({base},{a:.2f})"
+    return dict(scroll="transparent" if cfg["scrollAutoHide"] else shown, scrollShown=shown,
+                scrollHover=f"rgba({base},{min(0.95, a + 0.2):.2f})",
                 scrollPress=f"rgba({base},{min(0.98, a + 0.35):.2f})", sbw=w + 4, sbwh=wh + 4,
                 sbr=max(1, w // 2), sbrh=max(1, wh // 2),
                 tabmin=cfg["tabMinWidth"], tabmax=max(cfg["tabMinWidth"], cfg["tabMaxWidth"]), tabpad=pad,
@@ -530,20 +602,27 @@ def slider_qss(cfg, c):
             return fallback
         q = qcolor(v)
         return f"rgba({q.red()},{q.green()},{q.blue()},{q.alphaF():.3f})"
-    track = css(cfg["sliderTrack"], c["fieldBorder"])
-    fill = css(cfg["sliderFill"], c["accent"])
-    handle = css(cfg["sliderHandle"], c["accent"])
-    ring = css("", c["field"] if not str(c["field"]).startswith("rgba") else c["window"])
-    h = max(10, min(24, cfg["sliderHandleSize"]))
-    sel = "QSlider" if cfg["sliderAll"] else "QSlider#zoom"
+    # Standard wie die Ansichts-Knöpfe daneben: gedämpftes Grau, heller Griff ohne dunklen Ring
+    dim = QColor(c["textDim"])
+    txt = QColor(c["text"])
+    track = css(cfg["sliderTrack"], f"rgba({dim.red()},{dim.green()},{dim.blue()},0.30)")
+    fill = css(cfg["sliderFill"], f"rgba({dim.red()},{dim.green()},{dim.blue()},0.85)")
+    handle = css(cfg["sliderHandle"], txt.name())
+    edge = f"rgba({dim.red()},{dim.green()},{dim.blue()},0.55)"
+    h = max(8, min(24, cfg["sliderHandleSize"]))
+    sels = ["QSlider"] if cfg["sliderAll"] else ["QSlider#zoom", "QSlider#seek"]
     w = cfg["sliderWidth"]
+    hover = txt.lighter(115).name() if txt.lightness() > 128 else txt.darker(130).name()
+
+    def each(sub):
+        return ", ".join(f"{x}{sub}" for x in sels)
     return (f"QSlider#zoom {{ min-width: {w}px; max-width: {w}px; }}\n"
-            f"{sel}::groove:horizontal {{ height: 4px; background: {track}; border-radius: 2px; }}\n"
-            f"{sel}::sub-page:horizontal {{ background: {fill}; border-radius: 2px; }}\n"
-            f"{sel}::add-page:horizontal {{ background: {track}; border-radius: 2px; }}\n"
-            f"{sel}::handle:horizontal {{ background: {handle}; border: {max(2, h // 4)}px solid {ring}; width: {h - 2 * max(2, h // 4)}px; "
-            f"height: {h - 2 * max(2, h // 4)}px; margin: -{h // 2 - 2}px 0; border-radius: {h // 2}px; }}\n"
-            f"{sel}::handle:horizontal:hover {{ border-width: {max(1, h // 4 - 1)}px; }}\n")
+            f"{each('::groove:horizontal')} {{ height: 3px; background: {track}; border-radius: 1px; }}\n"
+            f"{each('::sub-page:horizontal')} {{ background: {fill}; border-radius: 1px; }}\n"
+            f"{each('::add-page:horizontal')} {{ background: {track}; border-radius: 1px; }}\n"
+            f"{each('::handle:horizontal')} {{ background: {handle}; border: 1px solid {edge}; width: {h - 2}px; "
+            f"height: {h - 2}px; margin: -{(h - 3) // 2 + 1}px 0; border-radius: {h // 2}px; }}\n"
+            f"{each('::handle:horizontal:hover')} {{ background: {hover}; }}\n")
 
 
 def field_styles(cfg, c):
@@ -779,13 +858,41 @@ class ThemeFiles:  # noqa: D101
             self.cache[name] = QIcon()
             return self.cache[name]
         ic = QIcon()
-        for size, path, _t in sorted(entries):
+        entries = sorted(entries)
+        if not ICON_PREFS.get("monoSmall"):
+            # Win11 hat in 22/24 px oft nur einfarbige Strich-Symbole (z. B. Laufwerke) – die wirken in der
+            # Navigation wie leere Kästchen. Gibt es eine farbige Fassung, die einfarbigen weglassen.
+            colored = [e for e in entries if not is_mono_svg(e[1])]
+            if colored and len(colored) < len(entries):
+                entries = colored
+        for size, path, _t in entries:
             if size:
                 ic.addFile(path, QSize(size, size))
             else:
                 ic.addFile(path)
         self.cache[name] = ic
         return ic
+
+
+_MONO_CACHE = {}
+_MONO_COLORS = {"363636", "dedede", "f2f2f2", "ffffff", "000000", "fff", "000"}
+
+
+def is_mono_svg(path):
+    """Einfarbiges Strich-Symbol (nur Grau/Weiß/Schwarz bzw. currentColor)?"""
+    v = _MONO_CACHE.get(path)
+    if v is None:
+        try:
+            if not path.endswith(".svg") or os.path.getsize(path) > 6000:
+                v = False
+            else:
+                txt = open(path, encoding="utf-8", errors="ignore").read().lower()
+                cols = set(re.findall(r"#([0-9a-f]{6}|[0-9a-f]{3})\b", txt))
+                v = bool(cols) and cols <= _MONO_COLORS or (not cols and "currentcolor" in txt)
+        except OSError:
+            v = False
+        _MONO_CACHE[path] = v
+    return v
 
 
 THEME_FILES = ThemeFiles()
@@ -1536,7 +1643,11 @@ class RubberBand(QObject):
             return False
         if obj is not vp and not self.active:
             return False
-        return self._filter(obj, ev, vp)
+        try:
+            return self._filter(obj, ev, vp)
+        except Exception:  # noqa: BLE001 – nie mit festgehaltener Maus hängen bleiben
+            self._finish()
+            return False
 
     def _filter(self, obj, ev, vp):
         t = ev.type()
@@ -1606,7 +1717,10 @@ class RubberBand(QObject):
         model = self.v.model()
         root = self.v.rootIndex()
         sel = QItemSelection(self.base)
-        last = model.columnCount(root) - 1
+        try:
+            last = max(0, model.columnCount(root) - 1)
+        except TypeError:                      # QListWidget: columnCount ist in PySide nicht erreichbar
+            last = 0
         for row in range(model.rowCount(root)):
             idx = model.index(row, 0, root)
             vr = self.v.visualRect(idx)
@@ -2777,6 +2891,23 @@ class FileProxy(QSortFilterProxyModel):
             idx = self.mapFromSource(src)
             if idx.isValid():
                 self.dataChanged.emit(idx, idx, [Qt.DecorationRole])
+                # Größe des Bilds kann sich ändern (Platzhalter → Vorschaubild): Ansicht neu anordnen und
+                # ganz neu zeichnen, sonst bleibt unter dem Bild ein „Geisterbild“ stehen
+                if not hasattr(self, "_relayout"):
+                    self._relayout = QTimer(self)
+                    self._relayout.setSingleShot(True)
+                    self._relayout.setInterval(60)
+                    self._relayout.timeout.connect(self._do_relayout)
+                self._relayout.start()
+
+    def _do_relayout(self):
+        for v in getattr(self, "views", ()):
+            try:
+                if v.isVisible():
+                    v.scheduleDelayedItemsLayout()
+                    v.viewport().update()
+            except RuntimeError:
+                pass
 
     def flags(self, index):
         f = super().flags(index)
@@ -3578,8 +3709,52 @@ def rounded_region(w, h, r):
     return rects
 
 
+_KWE = {}
+
+
+def kwindoweffects():
+    """KDEs KWindowEffects::enableBlurBehind aus libKF6WindowSystem (geht auch unter Wayland) – oder None."""
+    if "fn" in _KWE:
+        return _KWE["fn"]
+    fn = None
+    try:
+        lib = ctypes.CDLL("libKF6WindowSystem.so.6")
+        fn = lib._ZN14KWindowEffects16enableBlurBehindEP7QWindowbRK7QRegion
+        fn.argtypes = [ctypes.c_void_p, ctypes.c_bool, ctypes.c_void_p]
+        fn.restype = None
+    except (OSError, AttributeError):
+        fn = None
+    _KWE["fn"] = fn
+    return fn
+
+
+def set_wayland_blur(widget, on, radius=0):
+    """Unschärfe unter Wayland über KWindowEffects (KWin-Protokoll org_kde_kwin_blur)."""
+    fn = kwindoweffects()
+    win = widget.windowHandle()
+    if fn is None or win is None:
+        return False
+    try:
+        import shiboken6
+        if on and radius > 0:
+            from PySide6.QtGui import QRegion
+            region = QRegion()
+            for x, y, w, h in rounded_region(widget.width(), widget.height(), int(radius)):
+                region = region.united(QRegion(x, y, w, h))
+        else:
+            from PySide6.QtGui import QRegion
+            region = QRegion()                     # leer = ganzes Fenster
+        fn(shiboken6.getCppPointer(win)[0], bool(on), shiboken6.getCppPointer(region)[0])
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def set_kde_blur(widget, on, radius=0):
-    """Unschärfe hinter dem Fenster über _KDE_NET_WM_BLUR_BEHIND_REGION (KWin, X11/XWayland)."""
+    """Unschärfe hinter dem Fenster: unter Wayland über KWindowEffects, unter X11/XWayland über
+    _KDE_NET_WM_BLUR_BEHIND_REGION."""
+    if QGuiApplication.platformName() == "wayland":
+        return set_wayland_blur(widget, on, radius)
     if QGuiApplication.platformName() != "xcb":
         return False
     try:
@@ -3770,24 +3945,179 @@ class SidebarDelegate(QStyledItemDelegate):
 
 # ── Vorschaufenster ───────────────────────────────────────────────────────────
 
+try:
+    from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
+    from PySide6.QtMultimediaWidgets import QVideoWidget
+    HAS_MULTIMEDIA = True
+except ImportError:          # Paket qt6-multimedia fehlt – Vorschau dann nur als Standbild
+    HAS_MULTIMEDIA = False
+
+HAS_PDFTOPPM = shutil.which("pdftoppm")
+HAS_PDFINFO = shutil.which("pdfinfo")
+
+
+class _PreviewSignals(QObject):
+    ready = Signal(int, QImage, dict)
+
+
+class _PreviewJob(QRunnable):
+    """Großes Vorschaubild und Medien-Infos im Hintergrund laden (die Oberfläche bleibt bedienbar)."""
+
+    def __init__(self, token, path, size, page, signals):
+        super().__init__()
+        self.token, self.path, self.size, self.page, self.signals = token, path, size, page, signals
+
+    def run(self):
+        path, info = self.path, {}
+        suf = Path(path).suffix[1:].lower()
+        img = QImage()
+        try:
+            if suf in MEDIA_SUFFIXES:
+                info = probe_media(path)
+            if suf in IMAGE_SUFFIXES:
+                reader = QImageReader(path)
+                reader.setAutoTransform(True)
+                sz = reader.size()
+                if sz.isValid():
+                    info["dims"] = (sz.width(), sz.height())
+                    if sz.width() > self.size or sz.height() > self.size:
+                        reader.setScaledSize(sz.scaled(self.size, self.size, Qt.KeepAspectRatio))
+                img = reader.read()
+            elif suf == "pdf" and HAS_PDFTOPPM:
+                if HAS_PDFINFO:
+                    r = subprocess.run([HAS_PDFINFO, path], capture_output=True, text=True, timeout=10)
+                    m = re.search(r"^Pages:\s+(\d+)", r.stdout, re.M)
+                    if m:
+                        info["pages"] = int(m.group(1))
+                import tempfile
+                with tempfile.TemporaryDirectory() as td:
+                    out = os.path.join(td, "p")
+                    subprocess.run([HAS_PDFTOPPM, "-f", str(self.page), "-l", str(self.page), "-png",
+                                    "-scale-to", str(self.size), "-singlefile", path, out],
+                                   capture_output=True, timeout=30)
+                    img = QImage(out + ".png")
+            elif suf in VIDEO_SUFFIXES:
+                img = external_thumbnail(path, self.size)
+                if mostly_black(img):
+                    for at in (0.4, 0.65):
+                        alt = external_thumbnail(path, self.size, at)
+                        if not alt.isNull() and not mostly_black(alt):
+                            img = alt
+                            break
+            elif suf in THUMB_SUFFIXES:
+                img = external_thumbnail(path, self.size)
+        except Exception:  # noqa: BLE001
+            pass
+        self.signals.ready.emit(self.token, img, info)
+
+
+class PreviewImage(QLabel):
+    """Bild, das mit der Breite des Vorschaufensters mitwächst (Seitenverhältnis bleibt)."""
+    clicked = Signal()
+
+    def __init__(self):
+        super().__init__()
+        self.setAlignment(Qt.AlignCenter)
+        self.setMinimumHeight(120)
+        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Ignored)
+        self.src = None
+        self.badge = False
+
+    def set_image(self, img, badge=False):
+        self.src = img if img is not None and not img.isNull() else None
+        self.badge = badge
+        self._render()
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self._render()
+
+    def _render(self):
+        if self.src is None:
+            return
+        w, h = max(40, self.width() - 4), max(40, self.height() - 4)
+        img = self.src.scaled(w, h, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+        if self.badge:
+            img = add_play_badge(img)
+        self.setPixmap(QPixmap.fromImage(img))
+
+    def mouseReleaseEvent(self, e):
+        if e.button() == Qt.LeftButton:
+            self.clicked.emit()
+        super().mouseReleaseEvent(e)
+
+
 class PreviewPane(QWidget):
+    """Vorschaufenster: Bild/Standbild wächst mit, Videos und Musik direkt abspielen, Text mit Bildlauf,
+    PDF seitenweise blättern; Infos darunter (ausführlich, kompakt oder aus)."""
+    CFG = None
+
     def __init__(self):
         super().__init__()
         self.setObjectName("preview")
         self.setAttribute(Qt.WA_StyledBackground, True)
         self.setMinimumWidth(220)
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(16, 16, 16, 16)
-        lay.setSpacing(8)
-        self.image = QLabel()
-        self.image.setAlignment(Qt.AlignCenter)
-        self.image.setMinimumHeight(140)
-        self.image.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.token = 0
+        self.path = None
+        self.page = 1
+        self.pages = 0
+        self.signals = _PreviewSignals()
+        self.signals.ready.connect(self._ready)
+        self.pool = QThreadPool(self)
+        self.pool.setMaxThreadCount(2)
         self._last = ([], None)
-        self._resize_timer = QTimer(self)
-        self._resize_timer.setSingleShot(True)
-        self._resize_timer.setInterval(120)
-        self._resize_timer.timeout.connect(lambda: self.show_paths(*self._last))
+        self._big_timer = QTimer(self)
+        self._big_timer.setSingleShot(True)
+        self._big_timer.setInterval(250)
+        self._big_timer.timeout.connect(self._load_big)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(14, 14, 14, 14)
+        lay.setSpacing(8)
+        self.stack = QStackedWidget()
+        self.image = PreviewImage()
+        self.image.clicked.connect(self._image_clicked)
+        self.stack.addWidget(self.image)
+        self.text = QPlainTextEdit()
+        self.text.setReadOnly(True)
+        self.text.setLineWrapMode(QPlainTextEdit.NoWrap)
+        self.stack.addWidget(self.text)
+        self.player = None
+        self.video = None
+        if HAS_MULTIMEDIA:
+            self.video = QVideoWidget()
+            self.stack.addWidget(self.video)
+        lay.addWidget(self.stack, 1)
+        # Bedienleiste (Abspielen / PDF-Seiten)
+        self.controls = QWidget()
+        cl = QHBoxLayout(self.controls)
+        cl.setContentsMargins(0, 0, 0, 0)
+        cl.setSpacing(6)
+        self.btn_play = QToolButton()
+        self.btn_play.setAutoRaise(True)
+        self.btn_play.clicked.connect(self.toggle_play)
+        self.pos = QSlider(Qt.Horizontal)
+        self.pos.setObjectName("seek")
+        self.pos.sliderMoved.connect(lambda v: self.player.setPosition(v) if self.player else None)
+        self.time = QLabel("0:00")
+        self.time.setObjectName("dim")
+        self.btn_mute = QToolButton()
+        self.btn_mute.setAutoRaise(True)
+        self.btn_mute.setCheckable(True)
+        self.btn_mute.toggled.connect(self._mute)
+        self.btn_prev = QToolButton()
+        self.btn_prev.setText("‹")
+        self.btn_prev.setAutoRaise(True)
+        self.btn_prev.clicked.connect(lambda: self._page(-1))
+        self.page_label = QLabel()
+        self.page_label.setObjectName("dim")
+        self.btn_next = QToolButton()
+        self.btn_next.setText("›")
+        self.btn_next.setAutoRaise(True)
+        self.btn_next.clicked.connect(lambda: self._page(1))
+        for wdg in (self.btn_play, self.pos, self.time, self.btn_mute, self.btn_prev, self.page_label, self.btn_next):
+            cl.addWidget(wdg, 1 if wdg is self.pos else 0)
+        cl.addStretch(0)
+        lay.addWidget(self.controls)
         self.name = QLabel()
         self.name.setWordWrap(True)
         f = self.name.font()
@@ -3797,110 +4127,257 @@ class PreviewPane(QWidget):
         self.info.setObjectName("dim")
         self.info.setWordWrap(True)
         self.info.setTextInteractionFlags(Qt.TextSelectableByMouse)
-        self.text = QPlainTextEdit()
-        self.text.setReadOnly(True)
-        self.text.setLineWrapMode(QPlainTextEdit.NoWrap)
-        lay.addWidget(self.image)
         lay.addWidget(self.name)
         lay.addWidget(self.info)
-        lay.addWidget(self.text, 1)
-        self.filler = QWidget()
-        lay.addWidget(self.filler, 1)
+        self._update_icons()
         self.show_paths([])
 
-    def resizeEvent(self, e):
-        super().resizeEvent(e)
-        paths = self._last[0]
-        if len(paths) == 1 and Path(paths[0]).suffix[1:].lower() in IMAGE_SUFFIXES:
-            self._resize_timer.start()
+    # ── Einstellungen ──
+    def cfg(self, key, default):
+        c = PreviewPane.CFG
+        try:
+            return c[key] if c is not None else default
+        except KeyError:
+            return default
+
+    def _update_icons(self):
+        col = self.palette().color(self.foregroundRole())
+        self.btn_play.setIcon(self._glyph("pause" if self.player and self.player.playbackState()
+                                          == QMediaPlayer.PlayingState else "play", col))
+        self.btn_mute.setIcon(self._glyph("mute" if self.btn_mute.isChecked() else "sound", col))
+
+    @staticmethod
+    def _glyph(kind, color):
+        def draw(p):
+            p.setPen(Qt.NoPen)
+            p.setBrush(color)
+            if kind == "play":
+                p.drawPolygon([QPointF(4, 2.5), QPointF(4, 13.5), QPointF(13.5, 8)])
+            elif kind == "pause":
+                p.drawRoundedRect(QRectF(3.5, 2.5, 3, 11), 1, 1)
+                p.drawRoundedRect(QRectF(9.5, 2.5, 3, 11), 1, 1)
+            else:
+                p.drawPolygon([QPointF(2, 6), QPointF(5, 6), QPointF(9, 2.5), QPointF(9, 13.5), QPointF(5, 10), QPointF(2, 10)])
+                p.setPen(QPen(color, 1.3, Qt.SolidLine, Qt.RoundCap))
+                p.setBrush(Qt.NoBrush)
+                if kind == "sound":
+                    p.drawArc(QRectF(8, 4.5, 5, 7), -60 * 16, 120 * 16)
+                    p.drawArc(QRectF(8, 2.5, 7.5, 11), -60 * 16, 120 * 16)
+                else:
+                    p.drawLine(QPointF(11, 6), QPointF(15, 10))
+                    p.drawLine(QPointF(15, 6), QPointF(11, 10))
+        return _icon_from_painter(draw)
+
+    # ── Anzeigen ──
+    def hideEvent(self, e):
+        self.stop()
+        super().hideEvent(e)
+
+    def stop(self):
+        if self.player is not None:
+            self.player.stop()
+        self._update_icons()
 
     def show_paths(self, paths, icon=None):
+        self.stop()
+        self.token += 1
         self._last = (list(paths), icon)
-        self.text.hide()
-        self.filler.show()
+        self.path = None
+        self.controls.hide()
+        self.stack.setCurrentWidget(self.image)
+        info_mode = self.cfg("previewInfo", "full")
+        self.name.setVisible(info_mode != "off")
+        self.info.setVisible(info_mode == "full")
         if not paths:
+            self.image.set_image(None)
             self.image.setPixmap(theme_icon("view-preview", "document-preview").pixmap(64, 64))
             self.name.setText("")
+            self.info.setVisible(True)
             self.info.setText("Wählen Sie eine Datei aus, um eine Vorschau anzuzeigen.")
             return
         if len(paths) > 1:
+            self.image.set_image(None)
             self.image.setPixmap(theme_icon("edit-select-all", "folder").pixmap(96, 96))
             self.name.setText(f"{len(paths)} Elemente ausgewählt")
             size = sum(os.path.getsize(p) for p in paths if os.path.isfile(p))
             self.info.setText(f"Gesamtgröße der Dateien: {human_size(size)}" if size else "")
             return
-        path = paths[0]
+        path = self.path = paths[0]
         fi = QFileInfo(path)
         mt = MIME_DB.mimeTypeForFile(path)
-        width = max(120, self.width() - 32)
-        max_h = max(160, self.height() - 200)
-        lines = []
-        pm = None
-        if not fi.isDir() and fi.suffix().lower() in IMAGE_SUFFIXES and fi.size() < 80_000_000:
-            reader = QImageReader(path)
-            reader.setAutoTransform(True)
-            size = reader.size()
-            if size.isValid():
-                lines.append(f"Abmessungen: {size.width()} × {size.height()}")
-                if size.width() > width or size.height() > max_h:
-                    reader.setScaledSize(size.scaled(width, max_h, Qt.KeepAspectRatio))
-            img = reader.read()
-            if not img.isNull():
-                pm = QPixmap.fromImage(img)
-        elif not fi.isDir() and fi.suffix().lower() in THUMB_SUFFIXES:
-            # Video oder PDF: großes Vorschaubild (bei langsamen Dateien kurz warten)
-            img = external_thumbnail(path, min(512, max(width, max_h)))
-            if not img.isNull():
-                if img.width() > width or img.height() > max_h:
-                    img = img.scaled(width, max_h, Qt.KeepAspectRatio, Qt.SmoothTransformation)
-                if fi.suffix().lower() in VIDEO_SUFFIXES:
-                    img = add_play_badge(img)
-                pm = QPixmap.fromImage(img)
-        if pm is None:
+        suf = fi.suffix().lower()
+        self.page, self.pages = 1, 0
+        # sofort: vorhandenes kleines Vorschaubild bzw. Symbol – das große kommt im Hintergrund
+        small = None
+        app = QApplication.instance()
+        for w in app.topLevelWidgets() if app else ():
+            th = getattr(w, "thumbs", None)
+            if th is not None:
+                pm = th.peek(path)
+                if pm is not None:
+                    small = pm.toImage()
+                break
+        if small is not None:
+            self.image.set_image(small)
+        else:
+            self.image.set_image(None)
             ic = icon if icon is not None and not icon.isNull() else theme_icon(
                 mt.iconName(), mt.genericIconName(), "folder" if fi.isDir() else "text-x-generic")
-            pm = ic.pixmap(128, 128)
-        self.image.setPixmap(pm)
+            self.image.setPixmap(ic.pixmap(128, 128))
         self.name.setText(fi.fileName() or path)
-        lines.insert(0, "Typ: " + ("Dateiordner" if fi.isDir() else mt.comment()))
+        self._base_lines = self._lines(fi, mt)
+        self.info.setText("\n".join(self._base_lines))
+        if not fi.isDir() and (suf in IMAGE_SUFFIXES or suf in THUMB_SUFFIXES or suf in MEDIA_SUFFIXES):
+            self._big_timer.start()
+        if not fi.isDir() and mt.inherits("text/plain") and fi.size() < 20_000_000:
+            try:
+                with open(path, "rb") as fh:
+                    data = fh.read(400_000)
+                self.text.setPlainText(data.decode("utf-8", errors="replace"))
+                self.stack.setCurrentWidget(self.text)
+            except OSError:
+                pass
+        if not fi.isDir() and suf in MEDIA_SUFFIXES and HAS_MULTIMEDIA and self.cfg("previewPlayer", True):
+            self._show_player_controls(video=suf in VIDEO_SUFFIXES)
+            if self.cfg("previewAutoplay", False):
+                QTimer.singleShot(300, lambda t=self.token: self.play() if t == self.token else None)
+
+    def _lines(self, fi, mt):
+        lines = ["Typ: " + ("Dateiordner" if fi.isDir() else mt.comment())]
         if not fi.isDir():
             lines.append(f"Größe: {human_size(fi.size())}")
         else:
             try:
-                with os.scandir(path) as it:
+                with os.scandir(fi.filePath()) as it:
                     n = sum(1 for _ in it)
                 lines.append(f"Inhalt: {n} Element" + ("" if n == 1 else "e"))
             except OSError:
                 pass
-        if not fi.isDir() and fi.suffix().lower() in MEDIA_SUFFIXES and fi.size() > 0:
-            info = probe_media(path)
-            if info.get("duration"):
-                lines.append(f"Länge: {fmt_duration(info['duration'])}")
-            if info.get("dims"):
-                lines.append(f"Abmessungen: {info['dims'][0]} × {info['dims'][1]}")
-            for key, label in (("title", "Titel"), ("artist", "Interpret"), ("album", "Album")):
-                if info.get(key):
-                    lines.append(f"{label}: {info[key]}")
         lines.append("Geändert: " + LOCALE.toString(fi.lastModified(), "dd.MM.yyyy HH:mm"))
         born = fi.birthTime()
         if born.isValid():
             lines.append("Erstellt: " + LOCALE.toString(born, "dd.MM.yyyy HH:mm"))
-        stars = get_rating(path)
+        stars = get_rating(fi.filePath())
         if stars:
             lines.append("Bewertung: " + "★" * stars + "☆" * (5 - stars))
-        tags = get_tags(path)
+        tags = get_tags(fi.filePath())
         if tags:
             lines.append("Schlagwörter: " + ", ".join(tags))
-        self.info.setText("\n".join(lines))
-        if not fi.isDir() and mt.inherits("text/plain") and fi.size() < 20_000_000:
-            try:
-                with open(path, "rb") as fh:
-                    data = fh.read(48_000)
-                self.text.setPlainText(data.decode("utf-8", errors="replace"))
-                self.text.show()
-                self.filler.hide()
-            except OSError:
-                pass
+        return lines
+
+    def _load_big(self):
+        if not self.path:
+            return
+        size = int(max(self.width(), self.height()) * max(1.0, self.devicePixelRatioF()))
+        size = max(256, min(1600, size))
+        self.pool.start(_PreviewJob(self.token, self.path, size, self.page, self.signals))
+
+    def _ready(self, token, img, info):
+        if token != self.token:
+            return                                    # inzwischen andere Datei gewählt
+        suf = Path(self.path or "").suffix[1:].lower()
+        if not img.isNull() and self.stack.currentWidget() is self.image:
+            self.image.set_image(img, badge=suf in VIDEO_SUFFIXES and not HAS_MULTIMEDIA)
+        extra = []
+        if info.get("duration"):
+            extra.append(f"Länge: {fmt_duration(info['duration'])}")
+        if info.get("dims"):
+            extra.append(f"Abmessungen: {info['dims'][0]} × {info['dims'][1]}")
+        for key, label in (("title", "Titel"), ("artist", "Interpret"), ("album", "Album")):
+            if info.get(key):
+                extra.append(f"{label}: {info[key]}")
+        if info.get("pages"):
+            self.pages = info["pages"]
+            extra.append(f"Seiten: {self.pages}")
+            if self.pages > 1:
+                self.controls.show()
+                for wdg in (self.btn_play, self.pos, self.time, self.btn_mute):
+                    wdg.hide()
+                for wdg in (self.btn_prev, self.page_label, self.btn_next):
+                    wdg.show()
+                self.page_label.setText(f"Seite {self.page} von {self.pages}")
+        if extra:
+            lines = list(self._base_lines)
+            lines[2:2] = extra
+            self.info.setText("\n".join(lines))
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        if self.path:
+            self._big_timer.start()              # bei deutlich größerem Fenster schärferes Bild nachladen
+
+    # ── PDF ──
+    def _page(self, step):
+        if not self.pages:
+            return
+        self.page = max(1, min(self.pages, self.page + step))
+        self.page_label.setText(f"Seite {self.page} von {self.pages}")
+        self.token += 1
+        self._load_big()
+
+    def wheelEvent(self, e):
+        if self.pages > 1 and self.stack.currentWidget() is self.image:
+            self._page(1 if e.angleDelta().y() < 0 else -1)
+            return
+        super().wheelEvent(e)
+
+    # ── Abspielen ──
+    def _show_player_controls(self, video):
+        self.controls.show()
+        for wdg in (self.btn_prev, self.page_label, self.btn_next):
+            wdg.hide()
+        for wdg in (self.btn_play, self.pos, self.time, self.btn_mute):
+            wdg.show()
+        self.pos.setRange(0, 0)
+        self.time.setText("0:00")
+        self._is_video = video
+        self._update_icons()
+
+    def _ensure_player(self):
+        if self.player is None:
+            self.player = QMediaPlayer(self)
+            self.audio = QAudioOutput(self)
+            self.player.setAudioOutput(self.audio)
+            self.player.setVideoOutput(self.video)
+            self.player.durationChanged.connect(lambda d: self.pos.setRange(0, int(d)))
+            self.player.positionChanged.connect(self._position)
+            self.player.playbackStateChanged.connect(lambda *_: self._update_icons())
+            self.audio.setMuted(self.btn_mute.isChecked())
+        return self.player
+
+    def _position(self, ms):
+        if not self.pos.isSliderDown():
+            self.pos.setValue(int(ms))
+        d = self.player.duration() if self.player else 0
+        self.time.setText(f"{fmt_duration(ms / 1000)} / {fmt_duration(d / 1000)}" if d else fmt_duration(ms / 1000))
+
+    def _image_clicked(self):
+        if self.path and Path(self.path).suffix[1:].lower() in MEDIA_SUFFIXES and HAS_MULTIMEDIA \
+                and self.cfg("previewPlayer", True):
+            self.toggle_play()
+
+    def play(self):
+        if not self.path or not HAS_MULTIMEDIA:
+            return
+        pl = self._ensure_player()
+        if pl.source() != QUrl.fromLocalFile(self.path):
+            pl.setSource(QUrl.fromLocalFile(self.path))
+        if getattr(self, "_is_video", False):
+            self.stack.setCurrentWidget(self.video)
+        pl.play()
+        self._update_icons()
+
+    def toggle_play(self):
+        if self.player is not None and self.player.playbackState() == QMediaPlayer.PlayingState:
+            self.player.pause()
+        else:
+            self.play()
+        self._update_icons()
+
+    def _mute(self, on):
+        if self.player is not None:
+            self.audio.setMuted(on)
+        self._update_icons()
 
 
 # ── Dieser PC ─────────────────────────────────────────────────────────────────
@@ -4839,6 +5316,45 @@ class DrivesPage(QWidget):
             lay.addWidget(lst)
             self.lists[key] = (head, lst)
         lay.addStretch(1)
+        # Rahmen aufziehen und mehrere markieren; Dateien auf Ordner/Laufwerke ziehen
+        for lst in self.all_lists():
+            lst.setSelectionMode(QAbstractItemView.ExtendedSelection)
+            lst.setAcceptDrops(True)
+            lst.viewport().setAcceptDrops(True)
+            lst._band = RubberBand(lst)
+            lst.itemSelectionChanged.connect(lambda l=lst: self._exclusive(l))
+
+    def all_lists(self):
+        return [self.folder_list] + [lst for _h, lst in self.lists.values()]
+
+    def _exclusive(self, lst):
+        """Neue Auswahl ohne Strg in einer Liste hebt die Auswahl in den anderen Listen auf."""
+        if QGuiApplication.keyboardModifiers() & (Qt.ControlModifier | Qt.ShiftModifier) or not lst.selectedItems():
+            return
+        for other in self.all_lists():
+            if other is not lst and other.selectedItems():
+                other.blockSignals(True)
+                other.clearSelection()
+                other.blockSignals(False)
+
+    def selected_roots(self):
+        out = []
+        for it in self.folder_list.selectedItems():
+            out.append(it.data(Qt.UserRole))
+        for _h, lst in self.lists.values():
+            for it in lst.selectedItems():
+                d = it.data(DRIVE_ROLE)
+                if d and d.get("root"):
+                    out.append(d["root"])
+        return [p for p in out if p]
+
+    def _item_path(self, lst, it):
+        if it is None:
+            return None
+        if lst is self.folder_list:
+            return it.data(Qt.UserRole)
+        d = it.data(DRIVE_ROLE)
+        return d.get("root") if d else None
 
     def _fill_folders(self, pattern):
         fl = self.folder_list
@@ -4928,6 +5444,18 @@ class DrivesPage(QWidget):
         if not it:
             return
         d = it.data(DRIVE_ROLE)
+        if not it.isSelected():
+            lst.clearSelection()
+            it.setSelected(True)
+        roots = self.selected_roots()
+        if len(roots) > 1:
+            m = QMenu(self)
+            m.addAction(theme_icon("tab-new"), f"{len(roots)} in neuen Tabs öffnen",
+                        lambda: [self.open_drive.emit(r, True) for r in roots])
+            m.addSeparator()
+            m.addAction(theme_icon("document-properties"), "Eigenschaften", lambda: self.win.properties(roots))
+            m.exec(lst.viewport().mapToGlobal(pos))
+            return
         m = QMenu(self)
         m.addAction(theme_icon("document-open"), "Öffnen", lambda: self._open(it))
         m.addAction(theme_icon("tab-new"), "In neuem Tab öffnen", lambda: self._open(it, True))
@@ -4938,6 +5466,38 @@ class DrivesPage(QWidget):
 
     def eventFilter(self, obj, ev):
         fl = self.folder_list
+        t = ev.type()
+        if t in (QEvent.DragEnter, QEvent.DragMove, QEvent.Drop, QEvent.DragLeave):
+            lst = next((l for l in self.all_lists() if obj is l.viewport()), None)
+            if lst is not None:
+                if t == QEvent.DragLeave:
+                    self.win.hide_drag_hint()
+                    return False
+                it = lst.itemAt(ev.position().toPoint())
+                path = self._item_path(lst, it)
+                md = ev.mimeData()
+                ok = bool(path) and os.path.isdir(path) and can_accept_drop(md)
+                if not ok:
+                    self.win.hide_drag_hint()
+                    if t == QEvent.DragEnter and can_accept_drop(md):
+                        ev.acceptProposedAction()      # weiterziehen erlauben, bis ein Ziel darunter ist
+                    else:
+                        ev.ignore()
+                    return True
+                action = self.win.drop_action_for(md, path)
+                if not (ev.possibleActions() & action):
+                    action = Qt.CopyAction
+                if t == QEvent.Drop:
+                    self.win.hide_drag_hint()
+                    self.win.handle_drop(md, path)
+                    ev.setDropAction(action)
+                    ev.accept()
+                    return True
+                lst.setCurrentItem(it)
+                ev.setDropAction(action)
+                ev.accept()
+                self.win.show_drag_hint(action, path)
+                return True
         if obj is fl and ev.type() == QEvent.KeyPress and ev.key() in (Qt.Key_Return, Qt.Key_Enter):
             if fl.currentItem():
                 self._open_folder(fl.currentItem())
@@ -5093,8 +5653,8 @@ class OptionsDialog(QDialog):
 
         def theme_default(key):
             return {"barCustom": "#26a0da", "barFullColor": "#e5383b", "barWarnColor": "#e8912d",
-                    "barBg": c0["fieldBorder"], "sliderTrack": c0["fieldBorder"], "sliderFill": c0["accent"],
-                    "sliderHandle": c0["accent"], "searchFocusBg": c0["fieldFocus"], "addrFocusBg": c0["fieldFocus"]}.get(key)
+                    "barBg": c0["fieldBorder"], "sliderTrack": c0["fieldBorder"], "sliderFill": c0["textDim"],
+                    "sliderHandle": c0["text"], "searchFocusBg": c0["fieldFocus"], "addrFocusBg": c0["fieldFocus"]}.get(key)
 
         def color(key, default_label="Standard", alpha=False):
             b = ColorButton(get(key), default_label, alpha, theme_default(key))
@@ -5120,6 +5680,7 @@ class OptionsDialog(QDialog):
         found = [t for t in installed_icon_themes() if t.lower().startswith("win11")]
         f.addRow("", dim(f"Aktiv: {QIcon.themeName()}   ·   Win11 gefunden: {', '.join(found) if found else 'nein'}"))
         f.addRow("", check("neoNavIcons", "Eigene Neo11-Navigationssymbole statt Symbolpaket"))
+        f.addRow("", check("monoSmallIcons", "Kleine Symbole als einfarbige Striche (Win11), statt farbig"))
         f.addRow("Neo11-Dateisymbole:", check("neoMediaIcons", "Audio und Video (blau, mit Formatkürzel)"))
         f.addRow("", check("neoImageIcons", "Bilder und Grafiken (türkis, mit Formatkürzel)"))
         f.addRow("Trennlinien:", check("dividers", "Linien unter der Befehlsleiste und neben der Navigation"))
@@ -5128,7 +5689,11 @@ class OptionsDialog(QDialog):
         f.addRow("Eckenradius:", slider("cornerRadius", 2, 16))
         f.addRow("Transparenz:", check("glass", "Durchscheinende Fläche wie NeoNote (nach Neustart)"))
         f.addRow("Deckkraft:", slider("glassOpacity", 40, 100, " %"))
-        f.addRow("", check("glassBlur", "Unschärfe dahinter (über XWayland, nach Neustart)"))
+        f.addRow("", check("glassBlur", "Unschärfe dahinter (nach Neustart)"))
+        f.addRow("Unschärfe über:", combo("glassBackend", [("wayland", "Wayland direkt (empfohlen)"),
+                                                          ("xwayland", "XWayland (bisheriger Weg)")]))
+        f.addRow("", dim(f"Aktiv: {QGuiApplication.platformName()} · KDE-Fenstereffekte "
+                         f"{'gefunden' if kwindoweffects() else 'nicht gefunden'}"))
         f.addRow("", check("glassMenus", "Kontextmenüs ebenfalls durchscheinend"))
         f.addRow("Schriftgröße:", spin("fontSize", 8, 16, " pt"))
         f.addRow("Zeilenabstand:", combo("density", [("compact", "Kompakt"), ("normal", "Normal"), ("spacious", "Geräumig")]))
@@ -5136,6 +5701,7 @@ class OptionsDialog(QDialog):
         f.addRow("Breite:", spin("scrollWidth", 3, 16))
         f.addRow("Breite beim Überfahren:", spin("scrollWidthHover", 3, 20))
         f.addRow("", check("scrollAlwaysWide", "Immer breit anzeigen"))
+        f.addRow("", check("scrollAutoHide", "Nur beim Scrollen oder Überfahren einblenden"))
         tabs.addTab(w, "Darstellung")
 
         # ── Leisten: Tabs, Zahnrad, Suchfeld, Adressfeld ──
@@ -5163,8 +5729,8 @@ class OptionsDialog(QDialog):
         f.addRow("Rahmen:", color("addrBorder", "Ohne", True))
         f.addRow("Eckenradius:", spin("addrRadius", 0, 18))
         f.addRow("Zoom-Regler – Schiene:", color("sliderTrack", "Standard", True))
-        f.addRow("Gefüllter Teil:", color("sliderFill", "Akzentfarbe"))
-        f.addRow("Griff:", color("sliderHandle", "Akzentfarbe"))
+        f.addRow("Gefüllter Teil:", color("sliderFill", "Wie die Knöpfe"))
+        f.addRow("Griff:", color("sliderHandle", "Wie die Knöpfe"))
         f.addRow("Griffgröße:", spin("sliderHandleSize", 10, 24))
         f.addRow("Breite:", spin("sliderWidth", 80, 300))
         f.addRow("", check("sliderAll", "Gleicher Stil für alle Schieberegler (auch in den Optionen)"))
@@ -5361,6 +5927,10 @@ class OptionsDialog(QDialog):
         f.addRow("", check("personalFolders", "Persönliche Ordner direkt anzeigen (ohne „Start“ und „Schnellzugriff“)"))
         f.addRow("", check("thumbnails", "Vorschaubilder statt Symbolen anzeigen"))
         f.addRow("", check("thumbPlaceholder", "Bis das Vorschaubild da ist: ruhige Fläche statt Dateisymbol"))
+        f.addRow("Vorschaufenster:", combo("previewInfo", [("full", "Vorschau + Details"), ("compact", "Vorschau + Name"),
+                                                         ("off", "Nur Vorschau")]))
+        f.addRow("", check("previewPlayer", "Videos und Musik in der Vorschau abspielen"))
+        f.addRow("", check("previewAutoplay", "… automatisch abspielen"))
         f.addRow("", check("netThumbnails", "Vorschaubilder auch auf Netzlaufwerken"))
         f.addRow("", check("statusBar", "Statusleiste anzeigen"))
         f.addRow("", check("infoTips", "Infotip beim Drüberfahren (Typ, Größe, Datum)"))
@@ -5851,6 +6421,7 @@ class Explorer(QMainWindow):
         self.search_timer.timeout.connect(self._start_deep_search)
         self.search_origin = None
         self.splitter.addWidget(self.views)
+        PreviewPane.CFG = self.cfg
         self.preview = PreviewPane()
         self.splitter.addWidget(self.preview)
         self.splitter.setStretchFactor(1, 1)
@@ -6610,6 +7181,8 @@ class Explorer(QMainWindow):
         v.setContextMenuPolicy(Qt.CustomContextMenu)
         v.customContextMenuRequested.connect(lambda pos, view=v: self.context_menu(view, pos))
         v.selectionModel().selectionChanged.connect(self.selection_changed)
+        if v.model() is self.proxy:
+            self.proxy.views = getattr(self.proxy, "views", ()) + (v,)
         v.installEventFilter(self)
         v.viewport().installEventFilter(self)
         v._band = RubberBand(v)                   # sichtbarer Auswahlrahmen
@@ -6799,10 +7372,16 @@ class Explorer(QMainWindow):
                  divider=c["border"] if cfg["dividers"] else "transparent",
                  cborder="none")
         c.update(style_extras(cfg, light, c["font"]))
+        fader = getattr(QApplication.instance(), "_fader", None)
+        if fader is not None:
+            fader.enabled = cfg["scrollAutoHide"]
         if getattr(self, "frame_overlay", None):
             self.frame_overlay.color = QColor(c["border"])
             self.frame_overlay.update()
         ICON_PREFS["neoNav"] = cfg["neoNavIcons"]
+        if ICON_PREFS.get("monoSmall") != cfg["monoSmallIcons"]:
+            ICON_PREFS["monoSmall"] = cfg["monoSmallIcons"]
+            THEME_FILES.cache.clear()
         if ICON_PREFS.get("neoMedia") != cfg["neoMediaIcons"] or ICON_PREFS.get("neoImage") != cfg["neoImageIcons"]:
             ICON_PREFS["neoMedia"] = cfg["neoMediaIcons"]
             ICON_PREFS["neoImage"] = cfg["neoImageIcons"]
@@ -6925,7 +7504,25 @@ class Explorer(QMainWindow):
             self.update_status()
 
     def set_option(self, key, value):
+        old = self.cfg[key]
         self.cfg[key] = value
+        # einfache Schalter sofort umsetzen – ohne die ganze Oberfläche neu aufzubauen (das dauerte Sekunden)
+        if key == "previewPane":
+            sizes = self.splitter.sizes()
+            if old and len(sizes) == 3 and sizes[2] >= 160:
+                self.cfg["previewWidth"] = int(sizes[2])
+            self.preview.setVisible(value)
+            self.btn_preview.setChecked(value)
+            if hasattr(self, "act_preview"):
+                self.act_preview.setChecked(value)
+            if value:
+                self.ensure_preview_width()
+                QTimer.singleShot(0, self.update_preview)
+            return
+        if key == "statusBar":
+            self.statusw.setVisible(value)
+            self.act_statusbar.setChecked(value)
+            return
         self.apply_settings()
 
     def toggle_option(self, key):
@@ -8387,6 +8984,8 @@ class Explorer(QMainWindow):
             self.hide_drag_hint()
             return True
         action = self.drop_action_for(md, target)
+        if not (ev.possibleActions() & action):
+            action = Qt.CopyAction if ev.possibleActions() & Qt.CopyAction else ev.proposedAction()
         if hover != getattr(self, "_drop_hover", None):
             self._drop_hover = hover
             vp.update()
@@ -8430,9 +9029,13 @@ class Explorer(QMainWindow):
         drag.setMimeData(md)
         drag.setPixmap(self._drag_pixmap([self.fs.filePath(self.proxy.mapToSource(i)) for i in idxs]))
         drag.setHotSpot(QPoint(20, 20))
-        for act in (Qt.CopyAction, Qt.MoveAction, Qt.LinkAction):
-            drag.setDragCursor(drag_cursor_pixmap(act), act)
-        drag.exec(Qt.CopyAction | Qt.MoveAction | Qt.LinkAction, Qt.MoveAction)
+        if QGuiApplication.platformName() != "wayland":
+            # unter X11/XWayland eigene Zeiger; unter Wayland zeichnet KWin den Zeiger selbst
+            for act in (Qt.CopyAction, Qt.MoveAction, Qt.LinkAction):
+                drag.setDragCursor(drag_cursor_pixmap(act), act)
+        # „Kopieren“ als Vorgabe: andere Programme (z. B. Browser) nehmen Dateien nur so an. Innerhalb von
+        # Neo Explorer entscheidet handle_drop selbst (gleiches Laufwerk = verschieben, Umschalt/Strg/Alt)
+        drag.exec(Qt.CopyAction | Qt.MoveAction | Qt.LinkAction, Qt.CopyAction)
         self.hide_drag_hint()
         self._drop_hover = None
         v.viewport().update()
@@ -9434,7 +10037,9 @@ class Explorer(QMainWindow):
             if t == QEvent.Drop:
                 if ok:
                     self.handle_drop(ev.mimeData(), path)
-                    ev.acceptProposedAction()
+                    ev.setDropAction(self.drop_action_for(ev.mimeData(), path) if ev.possibleActions()
+                                     & self.drop_action_for(ev.mimeData(), path) else Qt.CopyAction)
+                    ev.accept()
                 else:
                     ev.ignore()
                 QTimer.singleShot(0, self._sync_sidebar)
@@ -9444,6 +10049,8 @@ class Explorer(QMainWindow):
                     self.sidebar.setCurrentItem(it)   # Ziel hervorheben
                 if ok:
                     action = self.drop_action_for(ev.mimeData(), path)
+                    if not (ev.possibleActions() & action):
+                        action = Qt.CopyAction if ev.possibleActions() & Qt.CopyAction else ev.proposedAction()
                     ev.setDropAction(action)
                     ev.accept()
                     self.show_drag_hint(action, path)
@@ -9642,10 +10249,11 @@ def register_file_manager():
 def main():
     try:
         cfg = Config()
-        if (cfg["glass"] and cfg["glassBlur"] and "QT_QPA_PLATFORM" not in os.environ
+        wayland_blur = cfg["glassBackend"] == "wayland" and kwindoweffects() is not None
+        if (cfg["glass"] and cfg["glassBlur"] and not wayland_blur and "QT_QPA_PLATFORM" not in os.environ
                 and os.environ.get("WAYLAND_DISPLAY") and os.environ.get("DISPLAY")
                 and ctypes.util.find_library("X11") and ctypes.util.find_library("xcb-cursor")):
-            os.environ["QT_QPA_PLATFORM"] = "xcb"   # Unschärfe gibt es für uns nur über XWayland
+            os.environ["QT_QPA_PLATFORM"] = "xcb"   # Unschärfe über XWayland (Rückfall)
             os.environ["NEO_SET_XCB"] = "1"
     except Exception:  # noqa: BLE001
         pass
@@ -9657,6 +10265,7 @@ def main():
         # Qt hat die Plattform gelesen – gestartete Programme sollen wieder normal unter Wayland laufen
         os.environ.pop("QT_QPA_PLATFORM", None)
     app.setStyle("Fusion")
+    app._fader = ScrollFader(app)
     start, net, select = None, None, None
     fm1 = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share") / "dbus-1/services/org.freedesktop.FileManager1.service"
     try:

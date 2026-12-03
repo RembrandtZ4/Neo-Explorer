@@ -1,13 +1,15 @@
 # Maintainer: RembrandtZ4
 pkgname=neo-explorer
-pkgver=1.3.4
+pkgver=1.3.5
 pkgrel=1
 pkgdesc="Windows 11 style file manager for KDE Plasma (Neo11 look)"
 arch=('any')
 url="https://github.com/RembrandtZ4/Neo-Explorer"
 license=('GPL-3.0-or-later')
 depends=('python' 'pyside6')
-optdepends=('kio-fuse: Netzwerkadressen (smb://, sftp:// …) öffnen'
+optdepends=('qt6-multimedia-ffmpeg: Videos und Musik im Vorschaufenster abspielen'
+            'poppler: PDF-Seiten im Vorschaufenster'
+            'kio-fuse: Netzwerkadressen (smb://, sftp:// …) öffnen'
             'kde-cli-tools: Papierkorb, Eigenschaften, Öffnen mit'
             'konsole: Im Terminal öffnen'
             'qt6-imageformats: Vorschaubilder für WebP, TIFF u. a.'
