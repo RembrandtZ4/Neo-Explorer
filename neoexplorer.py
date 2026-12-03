@@ -21,7 +21,7 @@ from PySide6.QtCore import (QByteArray, QDate, QDateTime, QFileSystemWatcher, QP
                             QMimeDatabase, QModelIndex, QPersistentModelIndex, QObject, QRunnable, QSettings, QSize, QSortFilterProxyModel,
                             QStandardPaths, QStorageInfo, Qt, QThread, QThreadPool, QTimer, QUrl, Signal)
 from PySide6.QtGui import (QAbstractFileIconProvider, QColor, QDesktopServices, QGuiApplication, QIcon, QImage,
-                           QCursor, QDrag, QFont, QFontMetrics, QImageReader, QKeySequence, QPainter, QPalette, QPen, QPixmap, QShortcut,
+                           QCursor, QDrag, QFont, QFontMetrics, QMouseEvent, QImageReader, QKeySequence, QPainter, QPalette, QPen, QPixmap, QShortcut,
                            QStandardItem, QStandardItemModel)
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
                                QBoxLayout, QFileIconProvider, QFileSystemModel, QFormLayout, QFrame, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
@@ -32,7 +32,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComb
 
 APP_NAME = "Neo Explorer"
 APP_ID = "neoexplorer"
-VERSION = "1.3.9"
+VERSION = "1.3.10"
 
 LOCALE = QLocale(QLocale.German, QLocale.Germany)
 MIME_DB = QMimeDatabase()
@@ -1761,13 +1761,10 @@ class RubberBand(QObject):
             print(f"[rahmen] {t.name} an {type(obj).__name__}{'(liste)' if obj is vp else ''} "
                   f"tasten={int(ev.buttons().value)} global={int(QGuiApplication.mouseButtons().value)} "
                   f"aktiv={self.active} start={self.start is not None} gedrückt={self.pressed}", flush=True)
-        if t == QEvent.MouseButtonRelease and getattr(self, "_eat_release", False) \
-                and time.monotonic() - getattr(self, "_eat_at", 0) < 0.4:
-            # Loslassen nach einem Rahmen: die Liste selbst darf es nicht sehen – sonst hebt sie die
-            # Markierung wieder auf (geschah beim Loslassen über der Navigation)
-            if obj is vp or not self.active:
-                self._eat_release = False
-                return obj is vp
+        if self.active and obj is not vp and not isinstance(obj, QWidget):
+            # Ereignisse an das Fenster selbst (QWindow) NIE schlucken – sonst kommt das Loslassen nicht mehr
+            # bei den Qt-Widgets an und Qt glaubt weiter, die Taste sei gedrückt (Rahmen/Markieren „klebt“)
+            return False
         if self.active and obj is not vp:
             # anwendungsweit: Loslassen irgendwo oder Fenster verliert den Fokus → Rahmen beenden
             if t == QEvent.KeyPress and ev.key() == Qt.Key_Escape:
@@ -1780,10 +1777,18 @@ class RubberBand(QObject):
                 return False
             if (t == QEvent.MouseButtonRelease and ev.button() == Qt.LeftButton) or t == QEvent.ApplicationDeactivate:
                 self.pressed = False
-                self._eat_release = t == QEvent.MouseButtonRelease
-                self._eat_at = time.monotonic()
+                keep = self._keep_selection()
                 self._finish()
-                return t == QEvent.MouseButtonRelease     # Navigation o. Ä. bekommt das Loslassen nicht (kein „Klick“)
+                if t == QEvent.MouseButtonRelease:
+                    # Navigation o. Ä. bekommt das Loslassen nicht (kein „Klick“) – die Liste aber schon,
+                    # damit Qt dort nicht im Zustand „Taste gedrückt“ hängen bleibt
+                    rel = QMouseEvent(QEvent.MouseButtonRelease, QPointF(vp.mapFromGlobal(ev.globalPosition().toPoint())),
+                                      ev.globalPosition(), Qt.LeftButton, Qt.NoButton, Qt.NoModifier)
+                    QApplication.sendEvent(vp, rel)
+                    keep()
+                    return True
+                keep()
+                return False
             if t == QEvent.MouseMove and isinstance(obj, QWidget):
                 # unter Wayland hält grabMouse die Maus nicht immer fest: Bewegungen über Navigation,
                 # Spaltenkopf usw. selbst auf die Liste umrechnen – Rahmen und Markierung bleiben
@@ -1796,8 +1801,6 @@ class RubberBand(QObject):
                 self._update(pos)
                 return True
             return False
-        if t == QEvent.MouseButtonPress:
-            self._eat_release = False                # neuer Klick: sein Loslassen gehört wieder der Liste
         if t == QEvent.MouseButtonPress and ev.button() == Qt.LeftButton:
             self.pressed = True
             pos = ev.position().toPoint()
@@ -1845,12 +1848,30 @@ class RubberBand(QObject):
         if t == QEvent.MouseButtonRelease and ev.button() == Qt.LeftButton:
             self.pressed = False
             self.start = None
-            was = self._finish()
-            if was:
-                self._eat_release = True             # zweiter Filter (Viewport/anwendungsweit) soll es auch schlucken
-                self._eat_at = time.monotonic()
-            return was
+            if self.active:
+                # Loslassen NICHT schlucken: die Liste braucht es, sonst bleibt sie im Zustand „Taste gedrückt“
+                # und markiert beim nächsten Bewegen weiter („Rahmen klebt“). Was sie dabei an der Markierung
+                # ändert (Klick ins Leere hebt sie auf), wird gleich danach wiederhergestellt.
+                keep = self._keep_selection()
+                self._finish()
+                QTimer.singleShot(0, keep)
+            return False
         return False
+
+    def _keep_selection(self):
+        """Aktuelle Markierung merken – die zurückgegebene Funktion stellt sie wieder her."""
+        sm = self.v.selectionModel()
+        sel = QItemSelection(sm.selection())
+        cur = QPersistentModelIndex(sm.currentIndex())
+
+        def restore():
+            try:
+                sm.select(sel, QItemSelectionModel.SelectionFlag.ClearAndSelect)
+                if cur.isValid():
+                    sm.setCurrentIndex(QModelIndex(cur), QItemSelectionModel.SelectionFlag.NoUpdate)
+            except RuntimeError:
+                pass
+        return restore
 
     def _autoscroll(self, pos):
         vp = self.v.viewport().rect()
