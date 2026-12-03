@@ -4966,9 +4966,10 @@ class ColorButton(QPushButton):
     """Farbknopf für die Optionen: zeigt die Farbe, öffnet den Farbwähler; leer = Standard."""
     changed = Signal(str)
 
-    def __init__(self, value="", default_label="Standard", alpha=False):
+    def __init__(self, value="", default_label="Standard", alpha=False, default_color=None):
         super().__init__()
         self.value, self.default_label, self.alpha = value, default_label, alpha
+        self.default_color = default_color       # Farbe, die „Standard“ bedeutet (None = ohne Farbe)
         self.clicked.connect(self._pick)
         self.setContextMenuPolicy(Qt.CustomContextMenu)
         self.customContextMenuRequested.connect(lambda _p: self.set_value(""))
@@ -4980,21 +4981,30 @@ class ColorButton(QPushButton):
         self._update()
         self.changed.emit(self.value)
 
+    @staticmethod
+    def _swatch(color):
+        """Farbfeld; ohne Farbe ein leeres Feld mit Schrägstrich („ohne“)."""
+        pm = QPixmap(16, 16)
+        pm.fill(Qt.transparent)
+        pp = QPainter(pm)
+        pp.setRenderHint(QPainter.Antialiasing)
+        pp.setPen(QPen(QColor(128, 128, 128), 1))
+        pp.setBrush(color if color is not None else Qt.NoBrush)
+        pp.drawRoundedRect(QRectF(0.5, 0.5, 15, 15), 3, 3)
+        if color is None:
+            pp.setPen(QPen(QColor(200, 80, 80), 1.3))
+            pp.drawLine(QPointF(3, 13), QPointF(13, 3))
+        pp.end()
+        return QIcon(pm)
+
     def _update(self):
         if self.value:
             c = qcolor(self.value)
-            pm = QPixmap(16, 16)
-            pm.fill(Qt.transparent)
-            pp = QPainter(pm)
-            pp.setRenderHint(QPainter.Antialiasing)
-            pp.setPen(QPen(QColor(128, 128, 128), 1))
-            pp.setBrush(c)
-            pp.drawRoundedRect(QRectF(0.5, 0.5, 15, 15), 3, 3)
-            pp.end()
-            self.setIcon(QIcon(pm))
+            self.setIcon(self._swatch(c))
             self.setText(c.name().upper())
         else:
-            self.setIcon(QIcon())
+            d = self.default_color() if callable(self.default_color) else self.default_color
+            self.setIcon(self._swatch(qcolor(d) if d else None))
             self.setText(self.default_label)
 
     def _pick(self):
@@ -5079,8 +5089,15 @@ class OptionsDialog(QDialog):
             sp.valueChanged.connect(lambda v, k=key: self.set(k, v))
             return sp
 
+        c0 = win.colors
+
+        def theme_default(key):
+            return {"barCustom": "#26a0da", "barFullColor": "#e5383b", "barWarnColor": "#e8912d",
+                    "barBg": c0["fieldBorder"], "sliderTrack": c0["fieldBorder"], "sliderFill": c0["accent"],
+                    "sliderHandle": c0["accent"], "searchFocusBg": c0["fieldFocus"], "addrFocusBg": c0["fieldFocus"]}.get(key)
+
         def color(key, default_label="Standard", alpha=False):
-            b = ColorButton(get(key), default_label, alpha)
+            b = ColorButton(get(key), default_label, alpha, theme_default(key))
             b.setMaximumWidth(240)
             b.changed.connect(lambda v, k=key: self.set(k, v))
             return b
