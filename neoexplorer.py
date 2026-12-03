@@ -1154,10 +1154,21 @@ class RenameEditGuard(QObject):
             pass
 
     def eventFilter(self, obj, ev):
-        if ev.type() == QEvent.MouseButtonPress and ev.button() == Qt.LeftButton and not ev.modifiers():
+        t = ev.type()
+        if t == QEvent.MouseButtonPress and ev.button() == Qt.LeftButton and not ev.modifiers():
             pos = obj.cursorPositionAt(ev.position().toPoint())
             obj.deselect()
             obj.setCursorPosition(pos)
+            self._anchor = pos
+        elif t == QEvent.MouseMove and ev.buttons() & Qt.LeftButton and getattr(self, "_anchor", None) is not None:
+            # Nur die waagrechte Richtung zählt: über/unter dem Feld markiert Qt sonst bis zum Ende bzw. Anfang
+            x = ev.position().toPoint().x()
+            cur = obj.cursorPositionAt(QPoint(x, obj.height() // 2))
+            a = self._anchor
+            obj.setSelection(a, cur - a) if cur != a else obj.setCursorPosition(a)
+            return True
+        elif t == QEvent.MouseButtonRelease and ev.button() == Qt.LeftButton:
+            self._anchor = None
         return False
 
 
@@ -1423,7 +1434,12 @@ class SlowRename(QObject):
                 return False
             left = r.left() + icon.width() + 10 + (24 if self.win.cfg["checkBoxes"] else 0)
             return pos.x() > left
-        return pos.y() > r.top() + icon.height() + 4
+        # Symbolansichten: der Name steht unter dem (Vorschau-)Bild – das ist oft niedriger als die Symbolgröße
+        lines = 2 if self.view.wordWrap() else 1
+        text_h = self.view.fontMetrics().height() * lines + 8
+        if self.view.viewMode() == QListView.ListMode:
+            return pos.x() > r.left() + icon.width() + 6
+        return pos.y() > r.bottom() - text_h
 
     def eventFilter(self, obj, ev):
         t = ev.type()
