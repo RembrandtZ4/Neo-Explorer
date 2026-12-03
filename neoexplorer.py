@@ -21,7 +21,7 @@ from PySide6.QtCore import (QByteArray, QDate, QDateTime, QFileSystemWatcher, QP
                             QMimeDatabase, QModelIndex, QPersistentModelIndex, QObject, QRunnable, QSettings, QSize, QSortFilterProxyModel,
                             QStandardPaths, QStorageInfo, Qt, QThread, QThreadPool, QTimer, QUrl, Signal)
 from PySide6.QtGui import (QAbstractFileIconProvider, QColor, QDesktopServices, QGuiApplication, QIcon, QImage,
-                           QCursor, QDrag, QFont, QFontMetrics, QMouseEvent, QImageReader, QKeySequence, QPainter, QPalette, QPen, QPixmap, QShortcut,
+                           QCursor, QDrag, QWindow, QFont, QFontMetrics, QMouseEvent, QImageReader, QKeySequence, QPainter, QPalette, QPen, QPixmap, QShortcut,
                            QStandardItem, QStandardItemModel)
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
                                QBoxLayout, QFileIconProvider, QFileSystemModel, QFormLayout, QFrame, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
@@ -32,7 +32,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComb
 
 APP_NAME = "Neo Explorer"
 APP_ID = "neoexplorer"
-VERSION = "1.3.12"
+VERSION = "1.3.13"
 
 LOCALE = QLocale(QLocale.German, QLocale.Germany)
 MIME_DB = QMimeDatabase()
@@ -1638,6 +1638,51 @@ class SlowRename(QObject):
 BAND_DEBUG = bool(os.environ.get("NEO_DEBUG_RAHMEN"))
 
 
+class GhostPress(QObject):
+    """Erkennt ein „Geister-Drücken“: Nach dem Ziehen einer Datei verschluckt Wayland das Loslassen; Qt glaubt
+    weiter, die linke Taste sei unten, und meldet beim nächsten Betreten ein Drücken, das niemand gemacht hat.
+    Regel: zwei Mal „gedrückt“ ohne „losgelassen“ dazwischen → das zweite ist ein Geist, bis zum nächsten
+    echten Loslassen bzw. einer Bewegung ohne Taste."""
+    _inst = None
+
+    @classmethod
+    def install(cls):
+        if cls._inst is None and QApplication.instance() is not None:
+            cls._inst = GhostPress(QApplication.instance())
+            QApplication.instance().installEventFilter(cls._inst)
+        return cls._inst
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.down = False
+        self.ghost = False
+
+    def eventFilter(self, obj, ev):
+        t = ev.type()
+        if t in (QEvent.MouseButtonPress, QEvent.MouseButtonRelease, QEvent.MouseMove) and isinstance(obj, QWindow):
+            try:
+                if t == QEvent.MouseButtonPress and ev.button() == Qt.LeftButton:
+                    if self.down:
+                        self.ghost = True
+                        if BAND_DEBUG:
+                            print("[rahmen] Geister-Drücken erkannt (Loslassen ging beim Ziehen verloren)", flush=True)
+                    self.down = True
+                elif t == QEvent.MouseButtonRelease and ev.button() == Qt.LeftButton:
+                    self.down = False
+                    self.ghost = False
+                elif t == QEvent.MouseMove and not (ev.buttons() & Qt.LeftButton):
+                    self.down = False
+                    self.ghost = False
+            except Exception:  # noqa: BLE001
+                pass
+        return False
+
+
+def ghost_active():
+    g = GhostPress._inst
+    return g is not None and g.ghost
+
+
 class RubberBand(QObject):
     """Rahmen aufziehen zum Markieren – in der Symbol- und in der Detailansicht (dort ab den Spalten
     neben dem Namen oder dem freien Bereich, wie im Windows-Explorer)."""
@@ -1650,6 +1695,7 @@ class RubberBand(QObject):
         self.active = False
         self.base = None
         self.pressed = False            # eigener Tastenzustand: nur ein Drücken in DIESER Liste startet einen Rahmen
+        GhostPress.install()
         view.viewport().installEventFilter(self)
 
     def reset(self):
@@ -1764,6 +1810,12 @@ class RubberBand(QObject):
             print(f"[rahmen] {t.name} an {type(obj).__name__}{'(liste)' if obj is vp else ''} "
                   f"tasten={int(ev.buttons().value)} global={int(QGuiApplication.mouseButtons().value)} "
                   f"aktiv={self.active} start={self.start is not None} gedrückt={self.pressed}", flush=True)
+        if obj is vp and ghost_active() and t in (QEvent.MouseButtonPress, QEvent.MouseMove, QEvent.MouseButtonDblClick):
+            # Geister-Drücken nach einem Datei-Ziehen: weder Rahmen noch Markieren – die Taste ist gar nicht unten
+            if self.active or self.start is not None:
+                self.pressed = False
+                self._finish()
+            return True
         if self.active and obj is not vp and not isinstance(obj, QWidget):
             # Ereignisse an das Fenster selbst (QWindow) NIE schlucken – sonst kommt das Loslassen nicht mehr
             # bei den Qt-Widgets an und Qt glaubt weiter, die Taste sei gedrückt (Rahmen/Markieren „klebt“)
