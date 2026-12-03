@@ -32,7 +32,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComb
 
 APP_NAME = "Neo Explorer"
 APP_ID = "neoexplorer"
-VERSION = "1.3.8"
+VERSION = "1.3.9"
 
 LOCALE = QLocale(QLocale.German, QLocale.Germany)
 MIME_DB = QMimeDatabase()
@@ -1635,6 +1635,9 @@ class SlowRename(QObject):
         self.view.edit(QModelIndex(idx))
 
 
+BAND_DEBUG = bool(os.environ.get("NEO_DEBUG_RAHMEN"))
+
+
 class RubberBand(QObject):
     """Rahmen aufziehen zum Markieren – in der Symbol- und in der Detailansicht (dort ab den Spalten
     neben dem Namen oder dem freien Bereich, wie im Windows-Explorer)."""
@@ -1708,19 +1711,33 @@ class RubberBand(QObject):
             return True
 
     def _activate(self):
+        # Kein grabMouse mehr: unter Wayland konnte die Maus-Sperre das Loslassen „verschlucken“ – dann blieb
+        # der Rahmen stehen. Qt liefert die Bewegungen nach dem Drücken ohnehin an die Liste (implizit).
         self.active = True
-        self.v.viewport().grabMouse()
         QApplication.instance().installEventFilter(self)     # Loslassen auch außerhalb der Liste mitbekommen
+        if getattr(self, "_watch", None) is None:
+            # Wächter: ist die linke Taste nicht mehr gedrückt, ist der Rahmen weg – egal, ob das
+            # Loslassen-Ereignis ankam oder nicht
+            self._watch = QTimer(self)
+            self._watch.setInterval(40)
+            self._watch.timeout.connect(self._check_buttons)
+        self._watch.start()
+
+    def _check_buttons(self):
+        if not self.active:
+            self._watch.stop()
+            return
+        if not (QGuiApplication.mouseButtons() & Qt.LeftButton):
+            self.pressed = False
+            self._finish()
 
     def _finish(self):
         was = self.active
         self.start, self.active = None, False
         self.overlay.hide()
+        if getattr(self, "_watch", None) is not None:
+            self._watch.stop()
         if was:
-            try:
-                self.v.viewport().releaseMouse()
-            except RuntimeError:
-                pass
             QApplication.instance().removeEventFilter(self)
         return was
 
@@ -1739,6 +1756,11 @@ class RubberBand(QObject):
 
     def _filter(self, obj, ev, vp):
         t = ev.type()
+        if BAND_DEBUG and t in (QEvent.MouseButtonPress, QEvent.MouseButtonRelease, QEvent.MouseMove) \
+                and (self.active or self.start is not None or t != QEvent.MouseMove):
+            print(f"[rahmen] {t.name} an {type(obj).__name__}{'(liste)' if obj is vp else ''} "
+                  f"tasten={int(ev.buttons().value)} global={int(QGuiApplication.mouseButtons().value)} "
+                  f"aktiv={self.active} start={self.start is not None} gedrückt={self.pressed}", flush=True)
         if t == QEvent.MouseButtonRelease and getattr(self, "_eat_release", False) \
                 and time.monotonic() - getattr(self, "_eat_at", 0) < 0.4:
             # Loslassen nach einem Rahmen: die Liste selbst darf es nicht sehen – sonst hebt sie die
@@ -1748,6 +1770,14 @@ class RubberBand(QObject):
                 return obj is vp
         if self.active and obj is not vp:
             # anwendungsweit: Loslassen irgendwo oder Fenster verliert den Fokus → Rahmen beenden
+            if t == QEvent.KeyPress and ev.key() == Qt.Key_Escape:
+                self.pressed = False
+                self._finish()
+                return True
+            if t in (QEvent.WindowDeactivate, QEvent.FocusOut) and isinstance(obj, QWidget) and obj.isWindow():
+                self.pressed = False
+                self._finish()
+                return False
             if (t == QEvent.MouseButtonRelease and ev.button() == Qt.LeftButton) or t == QEvent.ApplicationDeactivate:
                 self.pressed = False
                 self._eat_release = t == QEvent.MouseButtonRelease
@@ -1792,7 +1822,7 @@ class RubberBand(QObject):
             self.start = (pos + self._offset()) if self._can_start(pos) and not ev.modifiers() & Qt.ShiftModifier else None
             return False
         if t == QEvent.MouseMove and self.start is not None and (
-                not self.pressed or not (QApplication.mouseButtons() & Qt.LeftButton)):
+                not self.pressed or not (ev.buttons() & Qt.LeftButton)):
             self.start = None                                  # Taste ist schon los – Rahmen nicht weiterziehen
             return self._finish()
         if t == QEvent.MouseMove and self.start is not None and self.pressed and ev.buttons() & Qt.LeftButton:
