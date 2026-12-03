@@ -21,7 +21,7 @@ from PySide6.QtCore import (QByteArray, QDate, QDateTime, QFileSystemWatcher, QP
                             QMimeDatabase, QModelIndex, QPersistentModelIndex, QObject, QRunnable, QSettings, QSize, QSortFilterProxyModel,
                             QStandardPaths, QStorageInfo, Qt, QThread, QThreadPool, QTimer, QUrl, Signal)
 from PySide6.QtGui import (QAbstractFileIconProvider, QColor, QDesktopServices, QGuiApplication, QIcon, QImage,
-                           QCursor, QDrag, QFont, QImageReader, QKeySequence, QPainter, QPalette, QPen, QPixmap, QShortcut,
+                           QCursor, QDrag, QFont, QFontMetrics, QImageReader, QKeySequence, QPainter, QPalette, QPen, QPixmap, QShortcut,
                            QStandardItem, QStandardItemModel)
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
                                QBoxLayout, QFileIconProvider, QFileSystemModel, QFormLayout, QFrame, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
@@ -32,7 +32,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComb
 
 APP_NAME = "Neo Explorer"
 APP_ID = "neoexplorer"
-VERSION = "1.3.6"
+VERSION = "1.3.7"
 
 LOCALE = QLocale(QLocale.German, QLocale.Germany)
 MIME_DB = QMimeDatabase()
@@ -142,12 +142,58 @@ def mostly_black(img):
     return total / (16 * 16 * 3) < 14
 
 
+def video_share(paths):
+    """Anteil der Videos unter den Dateien (für das 16:9-Raster)."""
+    files = [p for p in paths if "." in os.path.basename(p)]
+    if not files:
+        return 0.0
+    vids = sum(1 for p in files if p.rsplit(".", 1)[-1].lower() in VIDEO_SUFFIXES)
+    return vids / len(files)
+
+
+def folder_video_share(folder, limit=400):
+    try:
+        with os.scandir(folder) as it:
+            names = [e.path for _i, e in zip(range(limit), it) if not e.name.startswith(".") and e.is_file()]
+    except OSError:
+        return 0.0
+    return video_share(names)
+
+
+def icon_grid(cfg, s, share, fm):
+    """Symbolgröße und Raster für die Symbolansichten: Videoordner 16:9 statt quadratisch, Abstände einstellbar."""
+    ih = int(round(s * 9 / 16)) if cfg["iconFitAspect"] and share >= 0.6 else s
+    text_h = fm.lineSpacing() * 2 + 12
+    return QSize(s, ih), QSize(s + max(8, int(cfg["iconGapX"])), ih + text_h + int(cfg["iconGapY"]))
+
+
+def video_box(img, w=256, h=144):
+    """Video-Vorschaubild in eine einheitliche 16:9-Fläche einpassen – richtiges Seitenverhältnis,
+    fehlender Platz als schwarze Balken (alle Videos gleich groß, kleine Cache-Bilder werden vergrößert)."""
+    try:
+        dpr = max(1.0, QGuiApplication.primaryScreen().devicePixelRatio())
+    except Exception:  # noqa: BLE001
+        dpr = 1.0
+    w, h = int(w * dpr), int(h * dpr)
+    out = QImage(w, h, QImage.Format_ARGB32_Premultiplied)
+    out.fill(QColor(0, 0, 0))
+    if not img.isNull():
+        sc = img.scaled(w, h, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+        p = QPainter(out)
+        p.drawImage((w - sc.width()) // 2, (h - sc.height()) // 2, sc)
+        p.end()
+    for k in ("Thumb::URI", "Thumb::MTime"):
+        if img.text(k):
+            out.setText(k, img.text(k))
+    return out
+
+
 def add_play_badge(img):
     """Kleines Abspielsymbol unten links – so erkennt man Videos auf einen Blick."""
     img = img.convertToFormat(QImage.Format_ARGB32_Premultiplied)
     p = QPainter(img)
     p.setRenderHint(QPainter.Antialiasing)
-    d = max(14, min(img.width(), img.height()) // 4)
+    d = max(14, int(min(img.width(), img.height()) * 0.3))
     r = QRectF(6, img.height() - d - 6, d, d)
     p.setPen(Qt.NoPen)
     p.setBrush(QColor(0, 0, 0, 150))
@@ -204,6 +250,10 @@ DEFAULTS = {
     "showHidden": False,
     "foldersFirst": True,
     "thumbnails": True,
+    "windowInProcess": True,    # neues Fenster / Tab herausziehen im laufenden Programm (schnell)
+    "iconGapX": 24,             # Abstand zwischen Symbolen waagrecht (große Symbole, Galerie-Raster)
+    "iconGapY": 8,              # … und senkrecht
+    "iconFitAspect": True,      # Raster an die Form der Vorschaubilder anpassen (Videoordner: 16:9 statt quadratisch)
     "netThumbnails": False,
     "confirmTrash": False,
     "statusBar": True,
@@ -247,6 +297,9 @@ DEFAULTS = {
     "barHeight": 13, "barRadius": 0, "barColor": "silver", "barCustom": "#26a0da",
     "barFullColor": "", "barFullAt": 90, "barWarn": False, "barWarnColor": "", "barWarnAt": 75,
     "barBg": "", "barGradient": False,
+    # Balken im Kopierfenster
+    "copyBarHeight": 8, "copyFileBarHeight": 4, "copyBarRound": True, "copyBarColor": "", "copyFileBarColor": "",
+    "copyVerifyColor": "", "copyBarBg": "", "copyBarLikeDrive": False, "copyGraph": True,
     "startFolder": "",
     "newTabMode": "start",      # start | pc | home | same
     "folderTemplates": True,    # Ordnertypen (Videos, Bilder …) mit eigener Standardansicht
@@ -1313,7 +1366,10 @@ class CheckDelegate(QStyledItemDelegate):
 
     def _editor_gone(self, *_):
         self.editing = None
-        self.view.viewport().update()
+        try:
+            self.view.viewport().update()
+        except RuntimeError:                 # Liste wird gerade abgebaut (Programmende)
+            pass
 
     def destroyEditor(self, editor, index):
         self.editing = None
@@ -1590,7 +1646,15 @@ class RubberBand(QObject):
         self.start = None
         self.active = False
         self.base = None
+        self.pressed = False            # eigener Tastenzustand: nur ein Drücken in DIESER Liste startet einen Rahmen
         view.viewport().installEventFilter(self)
+
+    def reset(self):
+        """Nach einem Datei-Ziehen: unter Wayland kommt das Loslassen nie bei der Liste an – alles zurücksetzen."""
+        self.pressed = False
+        self.start = None
+        self._swallow = False
+        self._finish()
 
     def _offset(self):
         return QPoint(self.v.horizontalScrollBar().value(), self.v.verticalScrollBar().value())
@@ -1602,7 +1666,7 @@ class RubberBand(QObject):
         if not (idx.flags() & Qt.ItemIsSelectable):          # z. B. Überschrift in der Zeitleiste
             return True
         if not isinstance(self.v, QTreeView):
-            return False
+            return not self._on_painted_item(idx, pos)
         if idx.column() != COL_NAME:
             return True
         # wie Windows: rechts neben dem Namenstext beginnt ebenfalls ein Rahmen
@@ -1613,6 +1677,35 @@ class RubberBand(QObject):
         if isinstance(dlg, CheckDelegate) and dlg.enabled():
             right += 24
         return pos.x() > right
+
+    def _on_painted_item(self, idx, pos):
+        """In Symbolansichten zählt nur das gezeichnete Bild und die Beschriftung als „auf der Datei“ –
+        die leere Fläche der Rasterzelle (z. B. unter einem 16:9-Video) startet einen Rahmen."""
+        v = self.v
+        if not isinstance(v, QListView) or v.viewMode() != QListView.IconMode:
+            return True
+        try:
+            opt = QStyleOptionViewItem()
+            v.initViewItemOption(opt)
+            opt.rect = v.visualRect(idx)
+            v.itemDelegate(idx).initStyleOption(opt, idx)
+            st = v.style()
+            ir = st.subElementRect(QStyle.SE_ItemViewItemDecoration, opt, v)
+            tr = st.subElementRect(QStyle.SE_ItemViewItemText, opt, v)
+            ic = idx.data(Qt.DecorationRole)
+            if isinstance(ic, QIcon) and not ic.isNull():
+                a = ic.actualSize(opt.decorationSize)
+                if a.isValid() and a.width() > 0:
+                    ir = QRect(ir.center().x() - a.width() // 2, ir.center().y() - a.height() // 2, a.width(), a.height())
+            # Beschriftung höchstens zwei Zeilen und nur so breit wie der Text
+            fm = v.fontMetrics()
+            text = str(idx.data(Qt.DisplayRole) or "")
+            tw = min(tr.width(), fm.horizontalAdvance(text) + 8)
+            th = min(tr.height(), fm.lineSpacing() * (2 if fm.horizontalAdvance(text) > tr.width() else 1) + 6)
+            tr = QRect(tr.center().x() - tw // 2, tr.top(), tw, th)
+            return ir.adjusted(-4, -4, 4, 4).contains(pos) or tr.adjusted(-4, -2, 4, 2).contains(pos)
+        except Exception:  # noqa: BLE001
+            return True
 
     def _activate(self):
         self.active = True
@@ -1649,9 +1742,23 @@ class RubberBand(QObject):
         if self.active and obj is not vp:
             # anwendungsweit: Loslassen irgendwo oder Fenster verliert den Fokus → Rahmen beenden
             if (t == QEvent.MouseButtonRelease and ev.button() == Qt.LeftButton) or t == QEvent.ApplicationDeactivate:
+                self.pressed = False
                 self._finish()
+                return False
+            if t == QEvent.MouseMove and isinstance(obj, QWidget):
+                # unter Wayland hält grabMouse die Maus nicht immer fest: Bewegungen über Navigation,
+                # Spaltenkopf usw. selbst auf die Liste umrechnen – Rahmen und Markierung bleiben
+                if not (ev.buttons() & Qt.LeftButton):
+                    self.pressed = False
+                    self._finish()
+                    return False
+                pos = vp.mapFromGlobal(ev.globalPosition().toPoint())
+                self._autoscroll(pos)
+                self._update(pos)
+                return True
             return False
         if t == QEvent.MouseButtonPress and ev.button() == Qt.LeftButton:
+            self.pressed = True
             pos = ev.position().toPoint()
             if self.active:
                 self._finish()
@@ -1673,9 +1780,11 @@ class RubberBand(QObject):
                         return True
             self.start = (pos + self._offset()) if self._can_start(pos) and not ev.modifiers() & Qt.ShiftModifier else None
             return False
-        if t == QEvent.MouseMove and self.start is not None and not (QApplication.mouseButtons() & Qt.LeftButton):
-            return self._finish()                              # Taste ist schon los – Rahmen nicht weiterziehen
-        if t == QEvent.MouseMove and self.start is not None and ev.buttons() & Qt.LeftButton:
+        if t == QEvent.MouseMove and self.start is not None and (
+                not self.pressed or not (QApplication.mouseButtons() & Qt.LeftButton)):
+            self.start = None                                  # Taste ist schon los – Rahmen nicht weiterziehen
+            return self._finish()
+        if t == QEvent.MouseMove and self.start is not None and self.pressed and ev.buttons() & Qt.LeftButton:
             pos = ev.position().toPoint()
             if not self.active:
                 if (pos + self._offset() - self.start).manhattanLength() < 5:
@@ -1693,6 +1802,8 @@ class RubberBand(QObject):
                 self._swallow = False
             return True
         if t == QEvent.MouseButtonRelease and ev.button() == Qt.LeftButton:
+            self.pressed = False
+            self.start = None
             return self._finish()
         return False
 
@@ -2437,7 +2548,8 @@ class ThumbCache(QObject):
         uri = QUrl.fromLocalFile(path).toString(QUrl.FullyEncoded)
         md5 = hashlib.md5(uri.encode()).hexdigest()
         base = Path(QStandardPaths.writableLocation(QStandardPaths.GenericCacheLocation)) / "thumbnails"
-        for sub in ("large", "x-large", "normal"):
+        # nur große Bilder übernehmen – kleine 128er (z. B. von Dolphin) wirken in großen Symbolen winzig/unscharf
+        for sub in ("x-large", "large"):
             f = base / sub / f"{md5}.png"
             if f.exists():
                 img = QImage(str(f))
@@ -2447,7 +2559,7 @@ class ThumbCache(QObject):
 
     def _store(self, path, img, stamp):
         if Path(path).suffix[1:].lower() in VIDEO_SUFFIXES:
-            img = add_play_badge(img)
+            img = add_play_badge(video_box(img))     # alle Videos gleich groß, Abspielknopf gleich groß
         self.entries[path] = (stamp, QPixmap.fromImage(img))
 
     def _ready(self, path, img):
@@ -3380,6 +3492,114 @@ def neo_frame(dlg, win, closable=True):
         dlg.setStyleSheet(f"QDialog#{name} {{ border: 1px solid {c['border']}; }}")
 
 
+class NeoBar(QWidget):
+    """Fortschrittsbalken im Neo-Look (Höhe, Farbe, runde/eckige Enden aus den Optionen)."""
+
+    def __init__(self, win, kind="total"):
+        super().__init__()
+        self.win, self.kind = win, kind
+        self.frac = 0.0
+        self.verifying = False
+        self.apply()
+
+    def apply(self):
+        cfg = self.win.cfg
+        h = cfg["barHeight"] if cfg["copyBarLikeDrive"] and self.kind == "total" else \
+            cfg["copyBarHeight"] if self.kind == "total" else cfg["copyFileBarHeight"]
+        self.setFixedHeight(max(2, int(h)))
+        self.update()
+
+    def setValue(self, v):              # 0 … 1000 wie QProgressBar
+        f = max(0.0, min(1.0, v / 1000))
+        if abs(f - self.frac) > 0.0005:
+            self.frac = f
+            self.update()
+
+    def _color(self):
+        cfg, c = self.win.cfg, self.win.colors
+        if self.verifying:
+            return qcolor(cfg["copyVerifyColor"] or "#6ccb5f")
+        if cfg["copyBarLikeDrive"]:
+            return DriveDelegate.bar_color(DriveDelegate(self.win), 0.0, c)
+        key = "copyBarColor" if self.kind == "total" else "copyFileBarColor"
+        if cfg[key]:
+            return qcolor(cfg[key])
+        col = QColor(c["accent"])
+        if self.kind != "total":
+            col.setAlphaF(0.75)
+        return col
+
+    def paintEvent(self, _e):
+        cfg, c = self.win.cfg, self.win.colors
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        r = QRectF(self.rect())
+        if cfg["copyBarLikeDrive"]:
+            rad = min(cfg["barRadius"], r.height() / 2)
+            bgc = cfg["barBg"]
+        else:
+            rad = r.height() / 2 if cfg["copyBarRound"] else 0
+            bgc = cfg["copyBarBg"]
+        bg = qcolor(bgc) if bgc else qcolor(c["fieldBorder"])
+        p.setPen(Qt.NoPen)
+        p.setBrush(bg)
+        p.drawRoundedRect(r, rad, rad)
+        if self.frac > 0:
+            fill = QRectF(r.left(), r.top(), max(r.height() if rad else 2.0, r.width() * self.frac), r.height())
+            p.setBrush(self._color())
+            p.drawRoundedRect(fill, rad, rad)
+
+
+class SpeedGraph(QWidget):
+    """Tempo-Verlauf als Kurve wie bei Windows 11 („Mehr Details“)."""
+
+    def __init__(self, win):
+        super().__init__()
+        self.win = win
+        self.points = []            # (Anteil fertig, Tempo)
+        self.setFixedHeight(64)
+
+    def reset(self):
+        self.points = []
+        self.update()
+
+    def add(self, frac, speed):
+        if self.points and frac < self.points[-1][0] - 0.02:
+            self.points = []        # neuer Auftrag
+        if not self.points or frac - self.points[-1][0] >= 0.004:
+            self.points.append((frac, float(speed or 0)))
+            self.update()
+
+    def paintEvent(self, _e):
+        c = self.win.colors
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        r = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        edge = qcolor(c["fieldBorder"])
+        p.setPen(QPen(edge, 1))
+        p.setBrush(Qt.NoBrush)
+        p.drawRoundedRect(r, 6, 6)
+        if len(self.points) < 2:
+            return
+        top = max(sp for _f, sp in self.points) or 1
+        from PySide6.QtGui import QPainterPath
+        path = QPainterPath()
+        path.moveTo(r.left(), r.bottom())
+        for f, sp in self.points:
+            path.lineTo(r.left() + f * r.width(), r.bottom() - (sp / top) * (r.height() - 8))
+        last = self.points[-1][0]
+        path.lineTo(r.left() + last * r.width(), r.bottom())
+        path.closeSubpath()
+        acc = QColor(self.win.colors["accent"])
+        fill = QColor(acc)
+        fill.setAlphaF(0.28)
+        p.setPen(QPen(acc, 1.2))
+        p.setBrush(fill)
+        p.drawPath(path)
+        p.setPen(qcolor(c["textDim"]))
+        p.drawText(r.adjusted(8, 4, -8, -4), Qt.AlignTop | Qt.AlignRight, f"max. {human_size(int(top))}/s")
+
+
 class CopyWindow(QDialog):
     """Eigenes Fortschrittsfenster: Datei, Gesamtfortschritt, Tempo, Restzeit, Warteschlange."""
 
@@ -3391,32 +3611,39 @@ class CopyWindow(QDialog):
         self.setModal(False)
         self.setMinimumWidth(520)
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(18, 16, 18, 14)
+        lay.setContentsMargins(20, 16, 20, 16)
         lay.setSpacing(6)
-        self.head = QLabel("Wird vorbereitet …")
-        f = self.head.font()
-        f.setPointSizeF(f.pointSizeF() * 1.25)
-        self.head.setFont(f)
-        lay.addWidget(self.head)
-        self.route = QLabel()
-        self.route.setObjectName("dim")
+        self.route = QLabel("Wird vorbereitet …")         # „Kopieren nach **Ziel**“
+        self.route.setTextFormat(Qt.RichText)
         self.route.setWordWrap(True)
         lay.addWidget(self.route)
-        self.total = QProgressBar()
-        self.total.setRange(0, 1000)
-        self.total.setTextVisible(False)
-        self.total.setFixedHeight(10)
+        self.head = QLabel("0 %")
+        self.head.setObjectName("copypct")
+        lay.addWidget(self.head)
+        self.total = NeoBar(explorer, "total")
         lay.addWidget(self.total)
+        lay.addSpacing(2)
         self.info = QLabel()
+        self.info.setObjectName("dim")
         lay.addWidget(self.info)
+        lay.addSpacing(4)
         self.file = QLabel()
         self.file.setObjectName("dim")
         lay.addWidget(self.file)
-        self.filebar = QProgressBar()
-        self.filebar.setRange(0, 1000)
-        self.filebar.setTextVisible(False)
-        self.filebar.setFixedHeight(4)
+        self.filebar = NeoBar(explorer, "file")
         lay.addWidget(self.filebar)
+        self.more = QToolButton()
+        self.more.setObjectName("copymore")
+        self.more.setCheckable(True)
+        self.more.setAutoRaise(True)
+        self.more.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+        self.more.setArrowType(Qt.RightArrow)
+        self.more.setText("Mehr Details")
+        self.more.setChecked(bool(explorer.cfg["copyGraph"]))
+        self.more.toggled.connect(self._toggle_more)
+        lay.addWidget(self.more, 0, Qt.AlignLeft)
+        self.graph = SpeedGraph(explorer)
+        lay.addWidget(self.graph)
         self.verify = QCheckBox("Nach dem Kopieren prüfen (Prüfsumme, von der Platte gelesen)")
         self.verify.setChecked(explorer.cfg["copyVerify"])
         self.verify.toggled.connect(self._verify_toggled)
@@ -3429,7 +3656,9 @@ class CopyWindow(QDialog):
         self.queue.setContextMenuPolicy(Qt.CustomContextMenu)
         self.queue.customContextMenuRequested.connect(self._queue_menu)
         lay.addWidget(self.queue)
+        lay.addSpacing(6)
         row = QHBoxLayout()
+        row.setSpacing(6)
         self.btn_pause = QPushButton("Anhalten")
         self.btn_pause.clicked.connect(self._toggle_pause)
         self.btn_skip = QPushButton("Datei überspringen")
@@ -3438,17 +3667,44 @@ class CopyWindow(QDialog):
         self.btn_cancel.clicked.connect(lambda: self.engine.cancel())
         self.btn_all = QPushButton("Alle abbrechen")
         self.btn_all.clicked.connect(lambda: self.engine.cancel(everything=True))
+        for b in (self.btn_pause, self.btn_skip, self.btn_cancel, self.btn_all):
+            b.setObjectName("copybtn")
+            b.setCursor(Qt.PointingHandCursor)
         row.addWidget(self.btn_pause)
         row.addWidget(self.btn_skip)
         row.addStretch(1)
         row.addWidget(self.btn_cancel)
         row.addWidget(self.btn_all)
         lay.addLayout(row)
+        self._toggle_more(self.more.isChecked())
         engine.status.connect(self.update_status)
         engine.queue_changed.connect(self.fill_queue)
         self.setObjectName("copywin")
         neo_frame(self, explorer)
+        self.apply_look()
         self.fill_queue()
+
+    def apply_look(self):
+        """Farben/Balken aus den Optionen übernehmen (auch nachträglich aus dem Optionen-Fenster)."""
+        c = self.ex.colors
+        self.total.apply()
+        self.filebar.apply()
+        hover = c.get("hover2", c["buttonHover"])
+        self.setStyleSheet((self.styleSheet().split("/*neo*/")[0]) + "/*neo*/"
+                           f"QPushButton#copybtn {{ background: {c['hover']}; color: {c['text']}; border: 1px solid "
+                           f"{c['buttonBorder']}; border-radius: 6px; padding: 5px 14px; }}"
+                           f"QPushButton#copybtn:hover {{ background: {hover}; }}"
+                           f"QPushButton#copybtn:pressed {{ background: {c['sel']}; }}"
+                           f"QLabel#copypct {{ font-size: {int(c.get('font', 10) * 2)}pt; font-weight: 600; }}"
+                           f"QToolButton#copymore {{ color: {c['textDim']}; background: transparent; border: none; padding: 2px 0; }}"
+                           f"QToolButton#copymore:hover {{ color: {c['text']}; }}"
+                           f"QListWidget {{ background: transparent; border: 1px solid {c['fieldBorder']}; border-radius: 6px; }}")
+
+    def _toggle_more(self, on):
+        self.more.setArrowType(Qt.DownArrow if on else Qt.RightArrow)
+        self.graph.setVisible(on)
+        self.ex.cfg["copyGraph"] = on
+        self.adjustSize()
 
     def _verify_toggled(self, on):
         self.engine.verify = on
@@ -3486,9 +3742,12 @@ class CopyWindow(QDialog):
         frac = (bd + vd) / max(1, bt + vt) if s["bytes_total"] else (s["files_done"] / max(1, s["files_total"]))
         pct = int(frac * 100)
         self.setWindowTitle(f"{pct} % – {verb}" + (" (angehalten)" if s["paused"] else ""))
-        self.head.setText(f"{pct} % abgeschlossen" + (" – angehalten" if s["paused"] else ""))
-        self.route.setText(f"{verb} nach „{title_for(s['target'])}“")
+        self.head.setText(f"{pct} %" + ("  – angehalten" if s["paused"] else ""))
+        tgt = title_for(s["target"]).replace("&", "&amp;").replace("<", "&lt;")
+        self.route.setText(f"{verb} nach <b>{tgt}</b>")
         self.total.setValue(int(frac * 1000))
+        self.total.verifying = self.filebar.verifying = bool(s["verifying"])
+        self.graph.add(frac, s["speed"])
         speed = f"{human_size(int(s['speed']))}/s" if s["speed"] else "–"
         self.info.setText(f"{speed}   ·   noch {fmt_eta(s['eta'])}   ·   {s['files_done']} von {s['files_total']} Dateien"
                           f"   ·   {human_size(bd)} von {human_size(s['bytes_total'])}")
@@ -4688,12 +4947,20 @@ class ResultsPage(QWidget):
             g.setViewMode(QListView.IconMode)
             g.setFlow(QListView.LeftToRight)
             g.setWrapping(True)
-            g.setIconSize(QSize(s, s))
-            g.setGridSize(QSize(s + max(40, s // 3), s + 52))
+            isz, grid = icon_grid(self.ex.cfg, s, self._video_share(), g.fontMetrics())
+            g.setIconSize(isz)
+            g.setGridSize(grid)
             self.big = s >= 64
         g.setWordWrap(True)
         self.stack.setCurrentWidget(g)
         self._refresh_icons()
+
+    def _video_share(self):
+        try:
+            paths = [self.model.item(r).data(Qt.UserRole) for r in range(min(400, self.model.rowCount()))]
+        except Exception:  # noqa: BLE001
+            return 0.0
+        return video_share([p for p in paths if isinstance(p, str)])
 
     def _use_thumb(self, path):
         return (self.mode == GALLERY or getattr(self, "big", False)) and self.ex.cfg["thumbnails"] and \
@@ -5491,7 +5758,7 @@ class DrivesPage(QWidget):
                 lst.setCurrentItem(it)
                 ev.setDropAction(action)
                 ev.accept()
-                self.win.show_drag_hint(action, path)
+                self.win.show_drag_hint(action, path, obj, ev.position().toPoint())
                 return True
         if obj is fl and ev.type() == QEvent.KeyPress and ev.key() in (Qt.Key_Return, Qt.Key_Enter):
             if fl.currentItem():
@@ -5649,7 +5916,9 @@ class OptionsDialog(QDialog):
         def theme_default(key):
             return {"barCustom": "#26a0da", "barFullColor": "#e5383b", "barWarnColor": "#e8912d",
                     "barBg": c0["fieldBorder"], "sliderTrack": c0["fieldBorder"], "sliderFill": c0["textDim"],
-                    "sliderHandle": c0["text"], "searchFocusBg": c0["fieldFocus"], "addrFocusBg": c0["fieldFocus"]}.get(key)
+                    "sliderHandle": c0["text"], "searchFocusBg": c0["fieldFocus"], "addrFocusBg": c0["fieldFocus"],
+                    "copyBarColor": c0.get("accent"), "copyFileBarColor": c0.get("accent"), "copyVerifyColor": "#6ccb5f",
+                    "copyBarBg": c0["fieldBorder"]}.get(key)
 
         def color(key, default_label="Standard", alpha=False):
             b = ColorButton(get(key), default_label, alpha, theme_default(key))
@@ -5922,6 +6191,9 @@ class OptionsDialog(QDialog):
         f.addRow("", check("personalFolders", "Persönliche Ordner direkt anzeigen (ohne „Start“ und „Schnellzugriff“)"))
         f.addRow("", check("thumbnails", "Vorschaubilder statt Symbolen anzeigen"))
         f.addRow("", check("thumbPlaceholder", "Bis das Vorschaubild da ist: ruhige Fläche statt Dateisymbol"))
+        f.addRow("", check("iconFitAspect", "Raster an die Vorschaubilder anpassen (Videoordner im 16:9-Format)"))
+        f.addRow("Abstand Symbole waagrecht:", slider("iconGapX", 0, 80))
+        f.addRow("Abstand Symbole senkrecht:", slider("iconGapY", 0, 80))
         f.addRow("Vorschaufenster:", combo("previewInfo", [("full", "Vorschau + Details"), ("compact", "Vorschau + Name"),
                                                          ("off", "Nur Vorschau")]))
         f.addRow("", check("previewPlayer", "Videos und Musik in der Vorschau abspielen"))
@@ -5941,6 +6213,7 @@ class OptionsDialog(QDialog):
         f.addRow("", reset_views)
         f.addRow("Suche:", check("searchSub", "Suche schließt Unterordner ein"))
         f.addRow("Tabs:", check("tabDragOut", "Tab herausziehen öffnet ein eigenes Fenster"))
+        f.addRow("", check("windowInProcess", "Neue Fenster im laufenden Programm öffnen (schneller)"))
         f.addRow("Markieren:", check("checkBoxes", "Kontrollkästchen zum Markieren anzeigen"))
         f.addRow("Ziehen:", check("dragHint", "Hinweis beim Ziehen („Nach … kopieren / verschieben“)"))
         f.addRow("Löschen:", check("confirmTrash", "Vor dem Verschieben in den Papierkorb nachfragen"))
@@ -5957,6 +6230,15 @@ class OptionsDialog(QDialog):
         f.addRow("", check("copyQueue", "Neue Aufträge in die Warteschlange stellen"))
         f.addRow("Prüfen:", check("copyVerify", "Nach dem Kopieren prüfen (Prüfsumme von der Platte)"))
         f.addRow("", dim("Die KDE-Systemanzeige nutzt kioclient. Prüfen, Pause und Warteschlange gibt es nur im eigenen Fenster."))
+        f.addRow("Balken:", check("copyBarLikeDrive", "Wie die Speicherbalken unter „Dieser PC“ (Höhe, Farbe, Ecken)"))
+        f.addRow("Gesamt – Höhe:", slider("copyBarHeight", 2, 24))
+        f.addRow("Datei – Höhe:", slider("copyFileBarHeight", 2, 16))
+        f.addRow("", check("copyBarRound", "Runde Enden"))
+        f.addRow("Gesamt – Farbe:", color("copyBarColor", "Akzentfarbe (Standard)"))
+        f.addRow("Datei – Farbe:", color("copyFileBarColor", "Akzentfarbe (Standard)"))
+        f.addRow("Prüfen – Farbe:", color("copyVerifyColor", "Grün (Standard)"))
+        f.addRow("Hintergrund:", color("copyBarBg", "Standard", True))
+        f.addRow("", check("copyGraph", "„Mehr Details“ mit Tempo-Verlauf aufgeklappt"))
         tabs.addTab(w, "Kopieren")
 
         bottom = QHBoxLayout()
@@ -6283,6 +6565,81 @@ class DiffDialog(QDialog):
             view.setPlainText(f"Vergleich nicht möglich: {e}")
         lay.addWidget(view)
         neo_frame(self, win)
+
+
+class DragHint(QWidget):
+    """Hinweis beim Ziehen („Kopieren nach **Ziel**“) im Neo-Look. Liegt als Ebene im Hauptfenster statt als
+    eigenes Fenster – unter Wayland dürfen Programme freie Fenster nicht verschieben, so folgt es zuverlässig."""
+
+    ICONS = {Qt.CopyAction: ("edit-copy", "Kopieren nach"), Qt.MoveAction: ("go-next|arrow-right", "Verschieben nach"),
+             Qt.LinkAction: ("insert-link|emblem-symbolic-link", "Verknüpfung erstellen in")}
+
+    def __init__(self, win):
+        super().__init__(win)
+        self.win = win
+        self.setAttribute(Qt.WA_TransparentForMouseEvents)
+        self.setAttribute(Qt.WA_NoSystemBackground)
+        self.action, self.target = None, ""
+        self.hide()
+
+    def set_hint(self, action, target):
+        if (action, target) == (self.action, self.target):
+            return
+        self.action, self.target = action, target
+        verb = self.ICONS.get(action, ("", ""))[1]
+        f = self.font()
+        fb = QFont(f)
+        fb.setBold(True)
+        w = QFontMetrics(f).horizontalAdvance(verb + " ") + QFontMetrics(fb).horizontalAdvance(target)
+        h = max(QFontMetrics(f).height(), 18) + 14
+        self.resize(min(520, 12 + 18 + 8 + w + 14), h)
+        self.update()
+
+    def place(self, pos):
+        """pos in Fensterkoordinaten (Mauszeiger) – rechts unterhalb, aber immer im Fenster."""
+        x, y = pos.x() + 18, pos.y() + 22
+        win = self.parentWidget().rect()
+        x = max(4, min(x, win.width() - self.width() - 4))
+        if y + self.height() > win.height() - 4:
+            y = pos.y() - self.height() - 10
+        self.move(x, max(4, y))
+        if not self.isVisible():
+            self.show()
+        self.raise_()
+
+    def paintEvent(self, _e):
+        c = self.win.colors
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        r = QRectF(self.rect()).adjusted(1, 1, -1, -1)
+        bg = qcolor(c["menu"])
+        if bg.alpha() > 245:
+            bg.setAlpha(240)
+        p.setPen(QPen(qcolor(c["menuBorder"]), 1))
+        p.setBrush(bg)
+        p.drawRoundedRect(r, 8, 8)
+        icon_name, verb = self.ICONS.get(self.action, ("", ""))
+        ic = theme_icon(icon_name)
+        x = 12
+        ir = QRect(x, (self.height() - 18) // 2, 18, 18)
+        if not ic.isNull():
+            ic.paint(p, ir)
+        else:                                    # kein passendes Symbol im Symbolpaket: eigenes Zeichen
+            p.setPen(QColor(c["accent"]))
+            p.drawText(ir, Qt.AlignCenter, {Qt.CopyAction: "+", Qt.MoveAction: "→", Qt.LinkAction: "↗"}.get(self.action, ""))
+        x += 18 + 8
+        p.setPen(qcolor(c["text"]))
+        f = self.font()
+        p.setFont(f)
+        tr = QRect(x, 0, self.width() - x - 10, self.height())
+        p.drawText(tr, Qt.AlignVCenter | Qt.AlignLeft, verb + " ")
+        x += QFontMetrics(f).horizontalAdvance(verb + " ")
+        fb = QFont(f)
+        fb.setBold(True)
+        p.setFont(fb)
+        p.setPen(qcolor(c["textStrong"]))
+        name = QFontMetrics(fb).elidedText(self.target, Qt.ElideMiddle, max(20, self.width() - x - 12))
+        p.drawText(QRect(x, 0, self.width() - x - 10, self.height()), Qt.AlignVCenter | Qt.AlignLeft, name)
 
 
 class FrameOverlay(QWidget):
@@ -6625,7 +6982,8 @@ class Explorer(QMainWindow):
             if getattr(self, "frame_overlay", None):       # nur den Rand umschalten – nichts neu aufbauen
                 self.frame_overlay.setVisible(not (maxed or self.isFullScreen()))
             if self.glass and self.cfg["glassBlur"]:
-                QTimer.singleShot(60, lambda: set_kde_blur(self, True, 0 if self.isMaximized() else self.corner))
+                # sofort setzen (vorher 60 ms später → kurz falscher Unschärfe-Bereich = Flackern)
+                self._apply_blur_region()
 
     def _resize_edges(self, gpos):
         """Ränder eines rahmenlosen Fensters zum Ziehen der Größe (6 px)."""
@@ -7280,7 +7638,7 @@ class Explorer(QMainWindow):
         self.copy_badge.setObjectName("copybadge")
         self.copy_badge.setFlat(True)
         self.copy_badge.setToolTip("Fortschritt anzeigen")
-        self.copy_badge.clicked.connect(lambda: (self.copy_window.show(), self.copy_window.raise_(), self.copy_badge.hide()))
+        self.copy_badge.clicked.connect(lambda: (self.copy_window.show(), self.copy_window.raise_()))
         self.copy_badge.setVisible(False)
         lay.addWidget(self.copy_badge)
         self.zoom = QSlider(Qt.Horizontal)
@@ -7370,6 +7728,11 @@ class Explorer(QMainWindow):
         fader = getattr(QApplication.instance(), "_fader", None)
         if fader is not None:
             fader.enabled = cfg["scrollAutoHide"]
+        if getattr(self, "_copy_window", None) is not None:
+            try:
+                self._copy_window.apply_look()
+            except RuntimeError:
+                pass
         if getattr(self, "frame_overlay", None):
             self.frame_overlay.color = QColor(c["border"])
             self.frame_overlay.update()
@@ -7891,7 +8254,20 @@ class Explorer(QMainWindow):
             self.navigate(GALLERY, add=False)
 
     def new_window(self, path):
-        run_detached([sys.executable, os.path.abspath(__file__), path])
+        """Neues Fenster im laufenden Programm – kein zweiter Programmstart (das dauerte spürbar)."""
+        if not self.cfg["windowInProcess"]:
+            run_detached([sys.executable, os.path.abspath(__file__), path])
+            return
+        QApplication.setOverrideCursor(Qt.BusyCursor)
+        try:
+            w = open_window(path)
+            w.secondary = True                   # merkt sich beim Schließen keine Tabs/Fenstergröße
+            w.setAttribute(Qt.WA_DeleteOnClose)
+            if not self.isMaximized():
+                w.resize(self.size())
+                w.move(self.pos() + QPoint(36, 36))
+        finally:
+            QApplication.restoreOverrideCursor()
 
     # ── Netzwerk ──
     def connect_network(self, url, new_tab=False, stage=0, login=None):
@@ -8264,8 +8640,10 @@ class Explorer(QMainWindow):
                 self.icons.setViewMode(QListView.IconMode)
                 self.icons.setFlow(QListView.LeftToRight)
                 self.icons.setWrapping(True)
-                self.icons.setIconSize(QSize(s, s))
-                self.icons.setGridSize(QSize(s + max(40, s // 3), s + 52))
+                share = folder_video_share(self.current) if os.path.isdir(self.current) else 0.0
+                isz, grid = icon_grid(self.cfg, s, share, self.icons.fontMetrics())
+                self.icons.setIconSize(isz)
+                self.icons.setGridSize(grid)
             if not on_pc:
                 self.views.setCurrentWidget(self.icons)
         for k, a in self.view_actions.items():
@@ -8760,8 +9138,7 @@ class Explorer(QMainWindow):
         QTimer.singleShot(1500, self.refresh_tree)
 
     def _copy_status(self, s):
-        if self.copy_window.isVisible():
-            return
+        # Anzeige unten rechts immer mitführen (vorher blieb sie bei offenem Kopierfenster stehen)
         bt = s["bytes_total"] + s["verify_total"]
         pct = int((s["bytes_done"] + s["verify_done"]) / bt * 100) if bt else 0
         self.copy_badge.setText(f"{'Verschieben' if s['move'] else 'Kopieren'} {pct} %")
@@ -8920,25 +9297,24 @@ class Explorer(QMainWindow):
         except OSError:
             return Qt.CopyAction
 
-    def show_drag_hint(self, action, target):
-        if not self.cfg["dragHint"]:
+    def show_drag_hint(self, action, target, widget=None, pos=None):
+        """widget/pos: wo der Zeiger gerade ist (Ziel-Liste und Position darin) – unter Wayland ist
+        QCursor.pos() beim Ziehen veraltet, deshalb kommt die Position aus dem Ziehen-Ereignis."""
+        if not self.cfg["dragHint"] or action not in DragHint.ICONS:
+            self.hide_drag_hint()
             return
-        lab = getattr(self, "_drag_hint", None)
-        if lab is None:
-            lab = self._drag_hint = QLabel(None, Qt.ToolTip | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint)
-            lab.setAttribute(Qt.WA_ShowWithoutActivating)
-            lab.setAttribute(Qt.WA_TransparentForMouseEvents)
-        c = self.colors
-        name = title_for(target) if target else ""
-        text = {Qt.CopyAction: f"+  Nach „{name}“ kopieren", Qt.MoveAction: f"→  Nach „{name}“ verschieben",
-                Qt.LinkAction: f"↗  Verknüpfung in „{name}“ erstellen"}.get(action, "")
-        lab.setText(text)
-        lab.setStyleSheet(f"QLabel {{ background: {c['menu'] if not c['menu'].startswith('rgba') else c['window']}; "
-                          f"color: {c['text']}; border: 1px solid {c['menuBorder']}; border-radius: 6px; padding: 4px 9px; }}")
-        lab.adjustSize()
-        lab.move(QCursor.pos() + QPoint(18, 22))
-        if not lab.isVisible():
-            lab.show()
+        hint = getattr(self, "_drag_hint", None)
+        if hint is None:
+            hint = self._drag_hint = DragHint(self)
+        hint.set_hint(action, title_for(target) if target else "")
+        if widget is not None and pos is not None:
+            try:
+                wp = widget.mapTo(self, pos)
+            except (RuntimeError, TypeError):
+                wp = self.mapFromGlobal(QCursor.pos())
+        else:
+            wp = self.mapFromGlobal(QCursor.pos())
+        hint.place(wp)
 
     def hide_drag_hint(self):
         lab = getattr(self, "_drag_hint", None)
@@ -8986,7 +9362,7 @@ class Explorer(QMainWindow):
             vp.update()
         ev.setDropAction(action)
         ev.accept()
-        self.show_drag_hint(action, target)
+        self.show_drag_hint(action, target, vp, ev.position().toPoint())
         return True
 
     def _own_drag_mouse(self, vp, ev):
@@ -9031,6 +9407,9 @@ class Explorer(QMainWindow):
         # „Kopieren“ als Vorgabe: andere Programme (z. B. Browser) nehmen Dateien nur so an. Innerhalb von
         # Neo Explorer entscheidet handle_drop selbst (gleiches Laufwerk = verschieben, Umschalt/Strg/Alt)
         drag.exec(Qt.CopyAction | Qt.MoveAction | Qt.LinkAction, Qt.CopyAction)
+        band = getattr(v, "_band", None)
+        if band is not None:
+            band.reset()                 # sonst hängt nach dem Ablegen ein Auswahlrahmen am Zeiger
         self.hide_drag_hint()
         self._drop_hover = None
         v.viewport().update()
@@ -10048,7 +10427,7 @@ class Explorer(QMainWindow):
                         action = Qt.CopyAction if ev.possibleActions() & Qt.CopyAction else ev.proposedAction()
                     ev.setDropAction(action)
                     ev.accept()
-                    self.show_drag_hint(action, path)
+                    self.show_drag_hint(action, path, self.sidebar.viewport(), ev.position().toPoint())
                 else:
                     ev.acceptProposedAction()
                     self.hide_drag_hint()
@@ -10107,17 +10486,31 @@ class Explorer(QMainWindow):
     def showEvent(self, e):
         super().showEvent(e)
         if self.glass and self.cfg["glassBlur"]:
-            QTimer.singleShot(0, lambda: set_kde_blur(self, True, 0 if self.isMaximized() else self.corner))
+            self._blur_key = None
+            QTimer.singleShot(0, self._apply_blur_region)
+
+    def _apply_blur_region(self):
+        radius = 0 if (self.isMaximized() or self.isFullScreen()) else self.corner
+        key = (self.width(), self.height(), radius)
+        if key == getattr(self, "_blur_key", None):
+            return
+        self._blur_key = key
+        set_kde_blur(self, True, radius)
 
     def resizeEvent(self, e):
         super().resizeEvent(e)
-        if self.glass and self.cfg["glassBlur"] and self.corner and not self.isMaximized():
-            if getattr(self, "_blur_timer", None) is None:
-                self._blur_timer = QTimer(self)
-                self._blur_timer.setSingleShot(True)
-                self._blur_timer.setInterval(80)
-                self._blur_timer.timeout.connect(lambda: set_kde_blur(self, True, 0 if self.isMaximized() else self.corner))
-            self._blur_timer.start()
+        if not (self.glass and self.cfg["glassBlur"]):
+            return
+        if QGuiApplication.platformName() == "wayland":
+            # unter Wayland kostet das fast nichts – gleich mit der neuen Größe setzen, kein Nachlaufen
+            self._apply_blur_region()
+            return
+        if getattr(self, "_blur_timer", None) is None:          # X11: Eigenschaft setzen, aber gebündelt
+            self._blur_timer = QTimer(self)
+            self._blur_timer.setSingleShot(True)
+            self._blur_timer.setInterval(16)
+            self._blur_timer.timeout.connect(self._apply_blur_region)
+        self._blur_timer.start()
 
     def closeEvent(self, e):
         if self.engine.busy():
@@ -10130,6 +10523,10 @@ class Explorer(QMainWindow):
         self.results.shutdown()
         for j in getattr(self, "trash_jobs", []):
             j.wait(60000)                        # Löschen im Hintergrund noch zu Ende bringen
+        if getattr(self, "secondary", False):
+            # zusätzliches Fenster: Tabs, Größe usw. des Hauptfensters nicht überschreiben
+            super().closeEvent(e)
+            return
         self.settings.setValue("geometry", self.saveGeometry())
         self.settings.setValue("headerState", self._global_header if self.cfg["folderViews"]
                                else self.details.header().saveState())
