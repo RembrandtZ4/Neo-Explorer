@@ -32,7 +32,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComb
 
 APP_NAME = "Neo Explorer"
 APP_ID = "neoexplorer"
-VERSION = "1.3.7"
+VERSION = "1.3.8"
 
 LOCALE = QLocale(QLocale.German, QLocale.Germany)
 MIME_DB = QMimeDatabase()
@@ -1739,12 +1739,21 @@ class RubberBand(QObject):
 
     def _filter(self, obj, ev, vp):
         t = ev.type()
+        if t == QEvent.MouseButtonRelease and getattr(self, "_eat_release", False) \
+                and time.monotonic() - getattr(self, "_eat_at", 0) < 0.4:
+            # Loslassen nach einem Rahmen: die Liste selbst darf es nicht sehen – sonst hebt sie die
+            # Markierung wieder auf (geschah beim Loslassen über der Navigation)
+            if obj is vp or not self.active:
+                self._eat_release = False
+                return obj is vp
         if self.active and obj is not vp:
             # anwendungsweit: Loslassen irgendwo oder Fenster verliert den Fokus → Rahmen beenden
             if (t == QEvent.MouseButtonRelease and ev.button() == Qt.LeftButton) or t == QEvent.ApplicationDeactivate:
                 self.pressed = False
+                self._eat_release = t == QEvent.MouseButtonRelease
+                self._eat_at = time.monotonic()
                 self._finish()
-                return False
+                return t == QEvent.MouseButtonRelease     # Navigation o. Ä. bekommt das Loslassen nicht (kein „Klick“)
             if t == QEvent.MouseMove and isinstance(obj, QWidget):
                 # unter Wayland hält grabMouse die Maus nicht immer fest: Bewegungen über Navigation,
                 # Spaltenkopf usw. selbst auf die Liste umrechnen – Rahmen und Markierung bleiben
@@ -1757,6 +1766,8 @@ class RubberBand(QObject):
                 self._update(pos)
                 return True
             return False
+        if t == QEvent.MouseButtonPress:
+            self._eat_release = False                # neuer Klick: sein Loslassen gehört wieder der Liste
         if t == QEvent.MouseButtonPress and ev.button() == Qt.LeftButton:
             self.pressed = True
             pos = ev.position().toPoint()
@@ -1804,7 +1815,11 @@ class RubberBand(QObject):
         if t == QEvent.MouseButtonRelease and ev.button() == Qt.LeftButton:
             self.pressed = False
             self.start = None
-            return self._finish()
+            was = self._finish()
+            if was:
+                self._eat_release = True             # zweiter Filter (Viewport/anwendungsweit) soll es auch schlucken
+                self._eat_at = time.monotonic()
+            return was
         return False
 
     def _autoscroll(self, pos):
