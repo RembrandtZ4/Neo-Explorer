@@ -32,7 +32,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComb
 
 APP_NAME = "Neo Explorer"
 APP_ID = "neoexplorer"
-VERSION = "1.3.14"
+VERSION = "1.3.15"
 
 LOCALE = QLocale(QLocale.German, QLocale.Germany)
 MIME_DB = QMimeDatabase()
@@ -281,6 +281,7 @@ DEFAULTS = {
     "scrollWidthHover": 12,
     "scrollAlwaysWide": False,
     "scrollAutoHide": True,     # Scrollbalken nur beim Scrollen/Überfahren zeigen (wie Windows 11)
+    "scrollOverlay": True,      # Scrollleiste über dem Inhalt (ohne eigenen Streifen, wie Windows 11)
     "tabMinWidth": 130,
     "tabMaxWidth": 230,
     "tabHeight": 32,
@@ -623,6 +624,215 @@ class ScrollFader(QObject):
             bar.update()
         except RuntimeError:
             pass
+
+
+class OverlayBar(QWidget):
+    """Selbst gezeichnete, schmale Scrollleiste über dem Inhalt (wie Windows 11): nur der Griff, ohne Schiene.
+    Gekoppelt an die (unsichtbare) echte Leiste der Liste."""
+
+    def __init__(self, area, real, orient, win):
+        super().__init__(area)
+        self.real, self.orient, self.win = real, orient, win
+        self.hover = False
+        self.drag = None              # (Startposition, Startwert)
+        self.shown = False
+        self.setMouseTracking(True)
+        self.setAttribute(Qt.WA_NoSystemBackground)
+        self.timer = QTimer(self)
+        self.timer.setSingleShot(True)
+        self.timer.timeout.connect(self._fade)
+        real.valueChanged.connect(lambda *_: self.flash())
+        real.rangeChanged.connect(lambda *_: self.update())
+
+    def flash(self, ms=1100):
+        self.shown = True
+        self.update()
+        self.timer.start(ms)
+
+    def _fade(self):
+        if self.drag is not None or self.hover:
+            self.timer.start(800)
+            return
+        self.shown = False
+        self.update()
+
+    def active(self):
+        return self.real.maximum() > self.real.minimum()
+
+    def _length(self):
+        return self.height() if self.orient == Qt.Vertical else self.width()
+
+    def handle_rect(self):
+        r = self.real
+        L = self._length() - 4
+        rng = r.maximum() - r.minimum()
+        if rng <= 0 or L <= 0:
+            return QRectF()
+        page = max(1, r.pageStep())
+        hl = max(30.0, L * page / (rng + page))
+        hl = min(hl, L)
+        pos = 2 + (L - hl) * (r.value() - r.minimum()) / rng
+        cfg = self.win.cfg
+        w = cfg["scrollWidthHover"] if (self.hover or self.drag is not None or cfg["scrollAlwaysWide"]) else cfg["scrollWidth"]
+        w = max(2, min(w, (self.width() if self.orient == Qt.Vertical else self.height()) - 4))
+        if self.orient == Qt.Vertical:
+            return QRectF(self.width() - w - 2, pos, w, hl)
+        return QRectF(pos, self.height() - w - 2, hl, w)
+
+    def paintEvent(self, _e):
+        if not self.active():
+            return
+        c, cfg = self.win.colors, self.win.cfg
+        if self.drag is not None:
+            col = c.get("scrollPress")
+        elif self.hover:
+            col = c.get("scrollHover")
+        elif self.shown or not cfg["scrollAutoHide"]:
+            col = c.get("scrollShown")
+        else:
+            return
+        r = self.handle_rect()
+        if r.isEmpty():
+            return
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        p.setPen(Qt.NoPen)
+        p.setBrush(qcolor(col or "rgba(255,255,255,0.35)"))
+        rad = min(r.width(), r.height()) / 2
+        p.drawRoundedRect(r, rad, rad)
+
+    def enterEvent(self, e):
+        self.hover = True
+        self.flash(1500)
+        super().enterEvent(e)
+
+    def leaveEvent(self, e):
+        self.hover = False
+        self.update()
+        self.timer.start(700)
+        super().leaveEvent(e)
+
+    def _coord(self, pos):
+        return pos.y() if self.orient == Qt.Vertical else pos.x()
+
+    def mousePressEvent(self, e):
+        if e.button() != Qt.LeftButton or not self.active():
+            return super().mousePressEvent(e)
+        hr = self.handle_rect()
+        p = e.position()
+        lo, hi = (hr.top(), hr.bottom()) if self.orient == Qt.Vertical else (hr.left(), hr.right())
+        if lo - 3 <= self._coord(p) <= hi + 3:          # ganze Breite der Leiste greift den Griff
+            self.drag = (self._coord(p), self.real.value())
+        else:
+            before = self._coord(p) < (hr.top() if self.orient == Qt.Vertical else hr.left())
+            self.real.triggerAction(QScrollBar.SliderPageStepSub if before else QScrollBar.SliderPageStepAdd)
+        self.flash()
+        e.accept()
+
+    def mouseMoveEvent(self, e):
+        if self.drag is not None and e.buttons() & Qt.LeftButton:
+            r = self.real
+            hr = self.handle_rect()
+            L = self._length() - 4 - (hr.height() if self.orient == Qt.Vertical else hr.width())
+            rng = r.maximum() - r.minimum()
+            if L > 0:
+                d = self._coord(e.position()) - self.drag[0]
+                r.setValue(int(round(self.drag[1] + d * rng / L)))
+            e.accept()
+            return
+        if self.drag is not None:
+            self.drag = None
+        super().mouseMoveEvent(e)
+
+    def mouseReleaseEvent(self, e):
+        self.drag = None
+        self.update()
+        self.timer.start(900)
+        e.accept()
+
+    def wheelEvent(self, e):
+        QApplication.sendEvent(self.parentWidget().viewport(), e)
+
+
+class OverlayScroll(QObject):
+    """Scrollleisten wie Windows 11: liegen über dem Inhalt statt daneben – kein Streifen, die Liste läuft bis
+    an den Rand. Die echten Leisten bleiben unsichtbar (Qt rechnet mit ihnen weiter), sichtbar ist eine eigene,
+    selbst gezeichnete Leiste darüber."""
+
+    def __init__(self, area, win):
+        super().__init__(area)
+        self.area, self.win = area, win
+        self.policies = (area.verticalScrollBarPolicy(), area.horizontalScrollBarPolicy())
+        self.bars = {}
+        for orient, real in ((Qt.Vertical, area.verticalScrollBar()), (Qt.Horizontal, area.horizontalScrollBar())):
+            ov = OverlayBar(area, real, orient, win)
+            real.rangeChanged.connect(lambda *_: QTimer.singleShot(0, self.place))
+            self.bars[orient] = ov
+        area.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        area.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        area.installEventFilter(self)
+        area.viewport().installEventFilter(self)
+        QTimer.singleShot(0, self.place)
+
+    def detach(self):
+        for ov in self.bars.values():
+            ov.hide()
+            ov.deleteLater()
+        self.bars = {}
+        try:
+            self.area.setVerticalScrollBarPolicy(self.policies[0])
+            self.area.setHorizontalScrollBarPolicy(self.policies[1])
+            self.area.removeEventFilter(self)
+            self.area.viewport().removeEventFilter(self)
+        except RuntimeError:
+            pass
+
+    def place(self):
+        try:
+            g = self.area.viewport().geometry()
+        except RuntimeError:
+            return
+        cfg = self.win.cfg
+        thick = max(cfg["scrollWidth"], cfg["scrollWidthHover"]) + 6      # Greiffläche (unsichtbar breiter)
+        vb, hb = self.bars.get(Qt.Vertical), self.bars.get(Qt.Horizontal)
+        if vb is not None:
+            on = vb.active() and self.policies[0] != Qt.ScrollBarAlwaysOff
+            vb.setGeometry(g.right() + 1 - thick, g.top(), thick, g.height())
+            vb.setVisible(on)
+            if on:
+                vb.raise_()
+        if hb is not None:
+            on = hb.active() and self.policies[1] != Qt.ScrollBarAlwaysOff
+            right = g.width() - (thick if vb is not None and vb.isVisible() else 0)
+            hb.setGeometry(g.left(), g.bottom() + 1 - thick, max(10, right), thick)
+            hb.setVisible(on)
+            if on:
+                hb.raise_()
+
+    def eventFilter(self, obj, ev):
+        if ev.type() in (QEvent.Resize, QEvent.Show, QEvent.LayoutRequest):
+            QTimer.singleShot(0, self.place)
+        return False
+
+
+def overlay_scrollbars(win):
+    """Überlagernde Scrollleisten in den Listen des Fensters ein- bzw. ausschalten."""
+    from PySide6.QtWidgets import QAbstractScrollArea
+    on = bool(win.cfg["scrollOverlay"])
+    for area in win.centralWidget().findChildren(QAbstractScrollArea):
+        if isinstance(area, QColumnView) or isinstance(area.parentWidget(), QColumnView):
+            continue
+        cur = getattr(area, "_overlay", None)
+        if cur is None and area.verticalScrollBarPolicy() == Qt.ScrollBarAlwaysOff \
+                and area.horizontalScrollBarPolicy() == Qt.ScrollBarAlwaysOff:
+            continue                                   # bewusst ohne Leisten (z. B. Laufwerkslisten)
+        if on and cur is None:
+            area._overlay = OverlayScroll(area, win)
+        elif not on and cur is not None:
+            cur.detach()
+            area._overlay = None
+        elif cur is not None:
+            cur.place()
 
 
 def style_extras(cfg, light, font):
@@ -6109,6 +6319,7 @@ class OptionsDialog(QDialog):
         f.addRow("Breite beim Überfahren:", spin("scrollWidthHover", 3, 20))
         f.addRow("", check("scrollAlwaysWide", "Immer breit anzeigen"))
         f.addRow("", check("scrollAutoHide", "Nur beim Scrollen oder Überfahren einblenden"))
+        f.addRow("", check("scrollOverlay", "Über dem Inhalt (ohne eigenen Streifen, wie Windows 11)"))
         tabs.addTab(w, "Darstellung")
 
         # ── Leisten: Tabs, Zahnrad, Suchfeld, Adressfeld ──
@@ -7871,6 +8082,8 @@ class Explorer(QMainWindow):
         fader = getattr(QApplication.instance(), "_fader", None)
         if fader is not None:
             fader.enabled = cfg["scrollAutoHide"]
+        if hasattr(self, "views"):
+            QTimer.singleShot(0, lambda: overlay_scrollbars(self))
         if getattr(self, "_copy_window", None) is not None:
             try:
                 self._copy_window.apply_look()
@@ -8791,6 +9004,7 @@ class Explorer(QMainWindow):
                 self.views.setCurrentWidget(self.icons)
         for k, a in self.view_actions.items():
             a.setChecked(k == mode)
+        QTimer.singleShot(0, lambda: overlay_scrollbars(self))
         self.btn_details.setChecked(mode == "details")
         self.btn_icons.setChecked(mode != "details")
         self._sync_zoom()
