@@ -32,7 +32,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComb
 
 APP_NAME = "Neo Explorer"
 APP_ID = "neoexplorer"
-VERSION = "1.3.13"
+VERSION = "1.3.14"
 
 LOCALE = QLocale(QLocale.German, QLocale.Germany)
 MIME_DB = QMimeDatabase()
@@ -1656,6 +1656,19 @@ class GhostPress(QObject):
         super().__init__(parent)
         self.down = False
         self.ghost = False
+        self.sticky = False         # nach einem Ziehen gesetzt: nur ein echtes Loslassen hebt es auf
+
+    @classmethod
+    def after_drag(cls):
+        """Nach QDrag.exec: Meldet Qt die linke Taste noch als gedrückt, ging das Loslassen verloren."""
+        g = cls.install()
+        if g is None:
+            return
+        stale = bool(QGuiApplication.mouseButtons() & Qt.LeftButton)
+        if BAND_DEBUG:
+            print(f"[rahmen] nach dem Ziehen: Taste laut Qt {'noch unten → Geist-Modus' if stale else 'los'}", flush=True)
+        if stale:
+            g.ghost = g.sticky = g.down = True
 
     def eventFilter(self, obj, ev):
         t = ev.type()
@@ -1668,9 +1681,11 @@ class GhostPress(QObject):
                             print("[rahmen] Geister-Drücken erkannt (Loslassen ging beim Ziehen verloren)", flush=True)
                     self.down = True
                 elif t == QEvent.MouseButtonRelease and ev.button() == Qt.LeftButton:
+                    if BAND_DEBUG and self.ghost:
+                        print("[rahmen] Loslassen – Geist-Modus beendet", flush=True)
                     self.down = False
-                    self.ghost = False
-                elif t == QEvent.MouseMove and not (ev.buttons() & Qt.LeftButton):
+                    self.ghost = self.sticky = False
+                elif t == QEvent.MouseMove and not (ev.buttons() & Qt.LeftButton) and not self.sticky:
                     self.down = False
                     self.ghost = False
             except Exception:  # noqa: BLE001
@@ -4272,6 +4287,7 @@ class SidebarTree(QTreeWidget):
         drag.setMimeData(md)
         drag.setPixmap(it.icon(0).pixmap(32, 32))
         drag.exec(Qt.CopyAction | Qt.MoveAction, Qt.MoveAction)
+        GhostPress.after_drag()
 
 
 class SidebarDelegate(QStyledItemDelegate):
@@ -9541,6 +9557,7 @@ class Explorer(QMainWindow):
         res = drag.exec(Qt.CopyAction | Qt.MoveAction | Qt.LinkAction, Qt.CopyAction)
         if BAND_DEBUG:
             print(f"[rahmen] Datei-Ziehen beendet ({res}), Tasten jetzt={int(QGuiApplication.mouseButtons().value)}", flush=True)
+        GhostPress.after_drag()
         if band is not None:
             band.reset()                 # sonst hängt nach dem Ablegen ein Auswahlrahmen am Zeiger
         self.hide_drag_hint()
