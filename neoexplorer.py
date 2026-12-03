@@ -32,7 +32,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComb
 
 APP_NAME = "Neo Explorer"
 APP_ID = "neoexplorer"
-VERSION = "1.3.11"
+VERSION = "1.3.12"
 
 LOCALE = QLocale(QLocale.German, QLocale.Germany)
 MIME_DB = QMimeDatabase()
@@ -1654,6 +1654,7 @@ class RubberBand(QObject):
 
     def reset(self):
         """Nach einem Datei-Ziehen: unter Wayland kommt das Loslassen nie bei der Liste an – alles zurücksetzen."""
+        self._reset_at = time.monotonic()
         self.pressed = False
         self.start = None
         self._swallow = False
@@ -1756,6 +1757,8 @@ class RubberBand(QObject):
 
     def _filter(self, obj, ev, vp):
         t = ev.type()
+        if BAND_DEBUG and t in (QEvent.DragEnter, QEvent.DragLeave, QEvent.Drop) and obj is vp:
+            print(f"[rahmen] {t.name} an der Liste", flush=True)
         if BAND_DEBUG and t in (QEvent.MouseButtonPress, QEvent.MouseButtonRelease, QEvent.MouseMove) \
                 and (self.active or self.start is not None or t != QEvent.MouseMove):
             print(f"[rahmen] {t.name} an {type(obj).__name__}{'(liste)' if obj is vp else ''} "
@@ -1823,6 +1826,12 @@ class RubberBand(QObject):
                         self._swallow = True
                         return True
             self.start = (pos + self._offset()) if self._can_start(pos) and not ev.modifiers() & Qt.ShiftModifier else None
+            if self.start is not None and time.monotonic() - getattr(self, "_reset_at", 0) < 0.3:
+                # Drücken direkt nach dem Ablegen einer Datei: unter Wayland kann das ein Nachzügler des Ziehens
+                # sein – daraus keinen Rahmen machen
+                if BAND_DEBUG:
+                    print("[rahmen] Drücken direkt nach dem Ziehen – kein Rahmen", flush=True)
+                self.start = None
             return False
         if t == QEvent.MouseMove and self.start is not None and (
                 not self.pressed or not (ev.buttons() & Qt.LeftButton)):
@@ -9472,8 +9481,14 @@ class Explorer(QMainWindow):
                 drag.setDragCursor(drag_cursor_pixmap(act), act)
         # „Kopieren“ als Vorgabe: andere Programme (z. B. Browser) nehmen Dateien nur so an. Innerhalb von
         # Neo Explorer entscheidet handle_drop selbst (gleiches Laufwerk = verschieben, Umschalt/Strg/Alt)
-        drag.exec(Qt.CopyAction | Qt.MoveAction | Qt.LinkAction, Qt.CopyAction)
         band = getattr(v, "_band", None)
+        if band is not None:
+            band.reset()                 # ein Ziehen ist nie zugleich ein Rahmen
+        if BAND_DEBUG:
+            print("[rahmen] Datei-Ziehen beginnt", flush=True)
+        res = drag.exec(Qt.CopyAction | Qt.MoveAction | Qt.LinkAction, Qt.CopyAction)
+        if BAND_DEBUG:
+            print(f"[rahmen] Datei-Ziehen beendet ({res}), Tasten jetzt={int(QGuiApplication.mouseButtons().value)}", flush=True)
         if band is not None:
             band.reset()                 # sonst hängt nach dem Ablegen ein Auswahlrahmen am Zeiger
         self.hide_drag_hint()
