@@ -32,7 +32,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComb
 
 APP_NAME = "Neo Explorer"
 APP_ID = "neoexplorer"
-VERSION = "1.3.15"
+VERSION = "1.3.16"
 
 LOCALE = QLocale(QLocale.German, QLocale.Germany)
 MIME_DB = QMimeDatabase()
@@ -140,6 +140,19 @@ def mostly_black(img):
             c = small.pixelColor(x, y)
             total += c.red() + c.green() + c.blue()
     return total / (16 * 16 * 3) < 14
+
+
+def keep_drops(view):
+    """QListView.setMovement(Static) bzw. setViewMode schaltet Ablegen auf dem Viewport ab – wieder einschalten,
+    sonst lässt sich in Symbolansichten nichts auf Ordner ziehen."""
+    try:
+        view.setMovement(QListView.Static)
+        view.viewport().setAcceptDrops(True)
+        view.setAcceptDrops(True)
+        if view.dragDropMode() == QAbstractItemView.NoDragDrop:
+            view.setDragDropMode(QAbstractItemView.DragDrop)
+    except RuntimeError:
+        pass
 
 
 def video_share(paths):
@@ -1940,6 +1953,12 @@ class RubberBand(QObject):
             return True
         if not (idx.flags() & Qt.ItemIsSelectable):          # z. B. Überschrift in der Zeitleiste
             return True
+        try:
+            sel = self.v.selectionModel().isSelected(idx) or self.v.selectionModel().isSelected(idx.siblingAtColumn(0))
+        except Exception:  # noqa: BLE001
+            sel = False
+        if sel and not QGuiApplication.keyboardModifiers():
+            return False             # wie Windows: auf einer markierten Zeile/Kachel anfassen = alles Markierte ziehen
         if not isinstance(self.v, QTreeView):
             return not self._on_painted_item(idx, pos)
         if idx.column() != COL_NAME:
@@ -7950,6 +7969,7 @@ class Explorer(QMainWindow):
         self.icons.setWordWrap(True)
         self.icons.setSpacing(4)
         self.icons.setTextElideMode(Qt.ElideRight)
+        keep_drops(self.icons)
         self.views.addWidget(self.details)
         self.views.addWidget(self.icons)
         self._global_header = hdr.saveState()
@@ -9004,6 +9024,7 @@ class Explorer(QMainWindow):
                 self.views.setCurrentWidget(self.icons)
         for k, a in self.view_actions.items():
             a.setChecked(k == mode)
+        keep_drops(self.icons)
         QTimer.singleShot(0, lambda: overlay_scrollbars(self))
         self.btn_details.setChecked(mode == "details")
         self.btn_icons.setChecked(mode != "details")
