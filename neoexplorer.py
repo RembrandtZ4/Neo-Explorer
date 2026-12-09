@@ -40,10 +40,13 @@ import ctypes
 import ctypes.util
 import fnmatch
 import hashlib
+import html as _html
 import json
 import math
 import os
 import re
+import platform
+import shlex
 import shutil
 import stat
 import subprocess
@@ -53,7 +56,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 from PySide6.QtCore import (QByteArray, QDate, QDateTime, QFileSystemWatcher, QPoint, QPointF, QRect, QRectF, QCollator, QDir, QEvent, QFileInfo, QItemSelection, QItemSelectionModel, QLocale, QMimeData,
-                            QMimeDatabase, QModelIndex, QPersistentModelIndex, QObject, QRunnable, QSettings, QSize, QSortFilterProxyModel, QTime, QTimeZone,
+                            QMimeDatabase, QModelIndex, QPersistentModelIndex, QObject, QRunnable, QSettings, QSize, QProcess, QSortFilterProxyModel, QTime, QTimeZone,
                             QStandardPaths, QStorageInfo, Qt, QThread, QThreadPool, QTimer, QUrl, Signal)
 from PySide6.QtGui import (QAbstractFileIconProvider, QColor, QDesktopServices, QGuiApplication, QIcon, QImage,
                            QCursor, QDrag, QWindow, QFont, QFontMetrics, QMouseEvent, QImageReader, QKeySequence, QPainter, QPalette, QPen, QPixmap, QShortcut,
@@ -67,7 +70,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QColo
 
 APP_NAME = "Neo Explorer"
 APP_ID = "neoexplorer"
-VERSION = "1.3.26"
+VERSION = "1.3.27"
 
 LOCALE = QLocale(QLocale.German, QLocale.Germany)
 MIME_DB = QMimeDatabase()
@@ -433,6 +436,9 @@ DEFAULTS = {
     "netThumbnails": False,
     "netMedia": False,
     "kioCopy": True,
+    "updateChannel": "stable",  # Updates: "stable" = nur Releases, "beta" = jede Version auf main
+    "updateAuto": True,         # beim Start höchstens einmal am Tag prüfen
+    "updateLast": 0,
     "dragExpandDelay": 700,     # ms: Ordner in der Navigation klappt beim Ziehen darüber auf            # Netzlaufwerke direkt über KIO kopieren (schneller als über kio-fuse)          # Länge/Abmessungen/Interpret auch auf Netzlaufwerken auslesen (liest jede Datei an)
     "confirmTrash": False,
     "statusBar": True,
@@ -7873,6 +7879,12 @@ class OptionsDialog(QDialog):
         f.addRow("", dim("Umschalten auch über Mehr ▸ Profil oder per Befehl: neoexplorer --profil NAME"))
         self._fill_profiles()
         tabs.addTab(w, "Sichern")
+        self.about_page = AboutPage(self, win)
+        area = QScrollArea()
+        area.setWidgetResizable(True)
+        area.setFrameShape(QFrame.NoFrame)
+        area.setWidget(self.about_page)
+        tabs.addTab(area, "Über")
 
         bottom = QHBoxLayout()
         self.live = QCheckBox("Änderungen sofort als Vorschau zeigen")
@@ -9059,6 +9071,437 @@ def default_app_name(path):
         return ""
 
 
+# ── Über Neo Explorer, Updater (Kanal Stabil = Releases, Beta = jede Version auf main) ──
+
+GITHUB_REPO = "RembrandtZ4/Neo-Explorer"
+PYSIDE_VERSION = QT_VERSION = "?"
+REPO_URL = f"https://github.com/{GITHUB_REPO}"
+
+
+def version_tuple(v):
+    nums = re.findall(r"\d+", str(v or ""))
+    return tuple(int(x) for x in nums[:4]) or (0,)
+
+
+def _http_get(url, timeout=15, head=False):
+    # urllib erst beim ersten Gebrauch laden – aber im Hauptthread (siehe UpdateCheck.start): ein Import im
+    # Hintergrund-Thread blieb unter PySide6 hängen
+    import urllib.request
+    req = urllib.request.Request(url, method="HEAD" if head else "GET",
+                                 headers={"User-Agent": f"{APP_NAME}/{VERSION}", "Accept": "application/vnd.github+json"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return (r.geturl() if head else r.read().decode("utf-8", errors="replace"))
+
+
+def release_notes(readme, newer_than, upto):
+    """Änderungen aus dem README (deutsche Zeilen bevorzugt) für alle Versionen > installiert und <= Ziel."""
+    lo, hi = version_tuple(newer_than), version_tuple(upto)
+    found = {}
+    for line in readme.splitlines():
+        m = re.match(r"^- (\d+\.\d+\.\d+): (.+)$", line.strip())
+        if not m:
+            continue
+        v = version_tuple(m.group(1))
+        if lo < v <= hi:
+            text = m.group(2)
+            german = bool(re.search(r"[äöüß]| und | der | die ", text))
+            if m.group(1) not in found or german:
+                found[m.group(1)] = text
+    return [(v, found[v]) for v in sorted(found, key=version_tuple, reverse=True)]
+
+
+class UpdateCheck(QThread):
+    result = Signal(dict)
+    failed = Signal(str)
+
+    def __init__(self, channel, parent=None):
+        super().__init__(parent)
+        self.channel = channel
+        __import__("urllib.request")   # im Hauptthread vorladen (Import im Thread hing)
+
+    def run(self):
+        try:
+            info = {"channel": self.channel}
+            stable, stable_url, body = None, f"{REPO_URL}/releases/latest", ""
+            try:
+                d = json.loads(_http_get(f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"))
+                stable, stable_url, body = d.get("tag_name"), d.get("html_url") or stable_url, d.get("body") or ""
+            except Exception:  # noqa: BLE001 – API-Limit o. Ä.: Weiterleitung der Release-Seite lesen
+                try:
+                    final = _http_get(f"{REPO_URL}/releases/latest", head=True)
+                    m = re.search(r"/releases/tag/(v?[0-9][0-9A-Za-z.\-]*)$", final)
+                    stable = m.group(1) if m else None
+                except Exception:  # noqa: BLE001
+                    stable = None
+            info.update(stable=stable.lstrip("v") if stable else None, stable_tag=stable, stable_url=stable_url, body=body)
+            target, ref = info["stable"], stable
+            if self.channel == "beta":
+                pkg = _http_get(f"https://raw.githubusercontent.com/{GITHUB_REPO}/main/PKGBUILD")
+                m = re.search(r"^pkgver=(\S+)", pkg, re.M)
+                main_v = m.group(1) if m else None
+                pre, pre_tag = None, None
+                try:
+                    rels = json.loads(_http_get(f"https://api.github.com/repos/{GITHUB_REPO}/releases?per_page=10"))
+                    pres = [r for r in rels if r.get("prerelease") and r.get("tag_name")]
+                    if pres:
+                        pre_tag = max(pres, key=lambda r: version_tuple(r["tag_name"]))["tag_name"]
+                        pre = pre_tag.lstrip("v")
+                except Exception:  # noqa: BLE001
+                    pass
+                cands = [(main_v, "main"), (pre, pre_tag), (info["stable"], stable)]
+                cands = [c for c in cands if c[0]]
+                if cands:
+                    target, ref = max(cands, key=lambda c: version_tuple(c[0]))
+            info.update(target=target, ref=ref)
+            if target and version_tuple(target) > version_tuple(VERSION):
+                try:
+                    readme = _http_get(f"https://raw.githubusercontent.com/{GITHUB_REPO}/{ref}/README.md")
+                    info["notes"] = release_notes(readme, VERSION, target)
+                except Exception:  # noqa: BLE001
+                    info["notes"] = []
+            self.result.emit(info)
+        except Exception as e:  # noqa: BLE001
+            self.failed.emit(str(e) or e.__class__.__name__)
+
+
+def update_script(ref):
+    """Neue Version bauen und installieren, ohne den eigenen Git-Ordner anzufassen:
+    frisch klonen (Tag bzw. main), makepkg, Installation über pkexec (KDE fragt nach dem Passwort)."""
+    branch = shlex.quote(ref)
+    return f"""set -e
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+echo "▸ Lade {ref} von GitHub …"
+git clone -q --depth 1 --branch {branch} {REPO_URL}.git "$tmp/neo"
+cd "$tmp/neo"
+echo "▸ Baue das Paket …"
+makepkg -f --noconfirm --nodeps 2>&1 | grep -E '^(==>|  ->)' || true
+pkg=$(ls neo-explorer-*.pkg.tar.* | head -1)
+[ -n "$pkg" ] || {{ echo "Paket wurde nicht gebaut"; exit 1; }}
+echo "▸ Installiere $pkg (Passwort-Abfrage von KDE) …"
+pkexec pacman -U --noconfirm "$PWD/$pkg"
+echo "✓ Fertig"
+"""
+
+
+COMPONENTS = [  # Anzeige, Paket, Befehl zum Prüfen, wofür
+    ("kio-fuse", "kio-fuse", None, "Netzlaufwerke (smb://, sftp:// …)"),
+    ("kio-admin", "kio-admin", None, "Als Administrator öffnen"),
+    ("KDE-Werkzeuge (kioclient)", "kde-cli-tools", "kioclient", "Papierkorb, Öffnen mit, Kopieren übers Netz"),
+    ("FFmpeg (ffprobe)", "ffmpeg", "ffprobe", "Video-Vorschaubilder, Länge/Interpret"),
+    ("ffmpegthumbnailer", "ffmpegthumbnailer", "ffmpegthumbnailer", "Video-Vorschaubilder (schneller)"),
+    ("Qt Multimedia FFmpeg", "qt6-multimedia-ffmpeg", None, "Videos/Musik im Vorschaufenster abspielen"),
+    ("Poppler (pdftoppm)", "poppler", "pdftoppm", "PDF-Vorschau"),
+    ("udisks2 (udisksctl)", "udisks2", "udisksctl", "Laufwerke einhängen/auswerfen, ISO bereitstellen"),
+    ("ripgrep", "ripgrep", "rg", "Schnelle Suche im Dateiinhalt"),
+    ("7-Zip", "7zip", "7z", "Entpacken/Komprimieren"),
+    ("ExifTool", "perl-image-exiftool", "exiftool", "Kamera-Angaben in den Eigenschaften"),
+    ("KWallet (kwallet-query)", "kwallet", "kwallet-query", "Passwörter für Netzlaufwerke/Server"),
+    ("Konsole", "konsole", "konsole", "Im Terminal öffnen"),
+    ("Git", "git", "git", "Updates installieren"),
+    ("makepkg (base-devel)", "pacman", "makepkg", "Updates bauen"),
+]
+
+
+def component_versions():
+    pkgs = [c[1] for c in COMPONENTS]
+    have = {}
+    if shutil.which("pacman"):
+        try:
+            r = subprocess.run(["pacman", "-Q", *pkgs], capture_output=True, text=True, timeout=10)
+            for line in r.stdout.splitlines():
+                name, _sp, ver = line.partition(" ")
+                have[name] = ver
+        except (OSError, subprocess.SubprocessError):
+            pass
+    out = []
+    out.append(("Python", platform.python_version(), "Programmiersprache", True))
+    out.append(("PySide6 / Qt", f"{PYSIDE_VERSION} / Qt {QT_VERSION}", "Oberfläche", True))
+    for label, pkg, cmd, why in COMPONENTS:
+        ver = have.get(pkg)
+        ok = bool(ver) or bool(cmd and shutil.which(cmd))
+        if pkg == "kio-admin" and not ok:
+            ok = has_kio_admin()
+        out.append((label, ver or ("installiert" if ok else f"fehlt – sudo pacman -S {pkg}"), why, ok))
+    return out
+
+
+class ComponentJob(QThread):
+    done = Signal(list)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        global PYSIDE_VERSION, QT_VERSION
+        import PySide6
+        from PySide6.QtCore import qVersion
+        PYSIDE_VERSION, QT_VERSION = PySide6.__version__, qVersion()
+
+    def run(self):
+        try:
+            self.done.emit(component_versions())
+        except Exception:  # noqa: BLE001
+            self.done.emit([])
+
+
+class AboutPage(QWidget):
+    """Optionen ▸ Über: Version, Credits, Updater (Stabil/Beta), Bausteine, Datenordner."""
+
+    def __init__(self, dlg, win):
+        super().__init__()
+        self.dlg, self.win = dlg, win
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(16, 14, 16, 10)
+        lay.setSpacing(8)
+        head = QHBoxLayout()
+        head.setSpacing(16)
+        ic = QLabel()
+        ic.setPixmap(theme_icon(APP_ID, "system-file-manager").pixmap(72, 72))
+        head.addWidget(ic, 0, Qt.AlignTop)
+        tv = QVBoxLayout()
+        tv.setSpacing(2)
+        t1 = QLabel(APP_NAME)
+        f = t1.font()
+        f.setPointSizeF(f.pointSizeF() + 6)
+        f.setWeight(QFont.DemiBold)
+        t1.setFont(f)
+        self.ver_lbl = QLabel(f"Version {VERSION}")
+        self.ver_lbl.setObjectName("dim")
+        t3 = QLabel("Dateimanager im Stil des Windows-11-Explorers – für KDE Plasma.")
+        t3.setWordWrap(True)
+        for w_ in (t1, self.ver_lbl, t3):
+            tv.addWidget(w_)
+        head.addLayout(tv, 1)
+        lay.addLayout(head)
+        cr = QLabel(f"Idee, Gestaltung und Tests: <b>RembrandtZ4</b><br>Programmiert gemeinsam mit Claude (Anthropic)<br>"
+                    f"© 2026 RembrandtZ4 · Lizenz: GPL-3.0 · <a href=\"{REPO_URL}\">{REPO_URL.removeprefix('https://')}</a>")
+        cr.setTextFormat(Qt.RichText)
+        cr.setOpenExternalLinks(True)
+        cr.setWordWrap(True)
+        lay.addWidget(cr)
+
+        lay.addSpacing(4)
+        lay.addWidget(QLabel("<b>Updates</b>"))
+        row = QHBoxLayout()
+        row.addWidget(QLabel("Kanal:"))
+        self.channel = QComboBox()
+        self.channel.addItem("Stabil – nur Releases", "stable")
+        self.channel.addItem("Beta – jede neue Version", "beta")
+        self.channel.setCurrentIndex(max(0, self.channel.findData(win.cfg["updateChannel"])))
+        self.channel.currentIndexChanged.connect(self._channel_changed)
+        row.addWidget(self.channel)
+        self.auto = QCheckBox("Automatisch prüfen (höchstens einmal am Tag)")
+        self.auto.setChecked(win.cfg["updateAuto"])
+        self.auto.toggled.connect(lambda v: win.cfg.__setitem__("updateAuto", v))
+        row.addWidget(self.auto)
+        row.addStretch(1)
+        lay.addLayout(row)
+        row = QHBoxLayout()
+        self.check_btn = QPushButton("Nach Updates suchen")
+        self.check_btn.clicked.connect(self.check)
+        self.install_btn = QPushButton("Jetzt aktualisieren")
+        self.install_btn.setVisible(False)
+        self.install_btn.clicked.connect(self.install)
+        self.restart_btn = QPushButton("Neu starten")
+        self.restart_btn.setVisible(False)
+        self.restart_btn.clicked.connect(restart_app)
+        for b in (self.check_btn, self.install_btn, self.restart_btn):
+            row.addWidget(b)
+        row.addStretch(1)
+        lay.addLayout(row)
+        self.state = QLabel("")
+        self.state.setWordWrap(True)
+        self.state.setTextFormat(Qt.RichText)
+        self.state.setOpenExternalLinks(True)
+        lay.addWidget(self.state)
+        self.log = QPlainTextEdit()
+        self.log.setReadOnly(True)
+        self.log.setMaximumHeight(150)
+        self.log.setVisible(False)
+        lay.addWidget(self.log)
+
+        lay.addSpacing(4)
+        lay.addWidget(QLabel("<b>Verwendete Bausteine</b>"))
+        self.comp = QTreeWidget()
+        self.comp.setHeaderLabels(["Baustein", "Version", "Wofür"])
+        self.comp.setRootIsDecorated(False)
+        self.comp.setMinimumHeight(170)
+        lay.addWidget(self.comp, 1)
+        thanks = QLabel("Danke an alle Projekte hier – ohne sie gäbe es Neo Explorer nicht.")
+        thanks.setObjectName("dim")
+        lay.addWidget(thanks)
+
+        lay.addWidget(QLabel("<b>Datenordner</b>"))
+        grid = QGridLayout()
+        cache = Path(QStandardPaths.writableLocation(QStandardPaths.GenericCacheLocation)) / "neoexplorer"
+        for r, (label, path) in enumerate((("Einstellungen", os.path.dirname(win.cfg.s.fileName())), ("Profile", str(PROFILE_DIR)),
+                                           ("Sicherungen", str(BACKUP_DIR)), ("Zwischenspeicher", str(cache)))):
+            grid.addWidget(QLabel(label + ":"), r, 0)
+            pl = QLabel(path)
+            pl.setTextInteractionFlags(Qt.TextSelectableByMouse)
+            pl.setObjectName("dim")
+            grid.addWidget(pl, r, 1)
+            b = QPushButton("Öffnen")
+            b.clicked.connect(lambda _=False, p=path: self._open_dir(p))
+            grid.addWidget(b, r, 2)
+        grid.setColumnStretch(1, 1)
+        lay.addLayout(grid)
+
+        self.info = getattr(QApplication.instance(), "_update_info", None)
+        if self.info:
+            self._show(self.info)
+        self.cjob = ComponentJob(win)
+        self.cjob.done.connect(lambda rows: self._components(rows) if not _deleted(self) else None)
+        win._comp_job = self.cjob
+        self.cjob.start()
+
+    def _open_dir(self, p):
+        os.makedirs(p, exist_ok=True)
+        self.win.add_tab(p)
+        self.dlg.accept()
+
+    def _components(self, rows):
+        for label, ver, why, ok in rows:
+            it = QTreeWidgetItem([label, ver, why])
+            if not ok:
+                it.setForeground(1, QColor("#e5484d"))
+            self.comp.addTopLevelItem(it)
+        for c in range(3):
+            self.comp.resizeColumnToContents(c)
+
+    def _channel_changed(self):
+        self.win.cfg["updateChannel"] = self.channel.currentData()
+        self.check()
+
+    def check(self):
+        self.check_btn.setEnabled(False)
+        self.install_btn.setVisible(False)
+        self.state.setText("Suche nach Updates …")
+        job = UpdateCheck(self.channel.currentData(), self.win)   # am Fenster: darf die Optionen überleben
+        self.win._update_jobs = [j for j in getattr(self.win, "_update_jobs", []) if j.isRunning()] + [job]
+
+        def ok(info):
+            QApplication.instance()._update_info = info
+            self.win.cfg["updateLast"] = int(time.time())
+            for w in explorers():
+                w._mark_update(info)
+            try:
+                self._result(info)
+            except RuntimeError:
+                pass
+
+        def bad(e):
+            try:
+                self.check_btn.setEnabled(True)
+                self.state.setText(f"Keine Verbindung zu GitHub ({html_escape(e)}).")
+            except RuntimeError:
+                pass
+        job.result.connect(ok)
+        job.failed.connect(bad)
+        job.start()
+
+    def _result(self, info):
+        self.check_btn.setEnabled(True)
+        self._show(info)
+
+    def _show(self, info):
+        self.info = info
+        target, stable = info.get("target"), info.get("stable")
+        cur = version_tuple(VERSION)
+        kind = ("Release" if stable and version_tuple(stable) == cur else
+                "Beta-Version" if not stable or cur > version_tuple(stable) else "ältere Version")
+        self.ver_lbl.setText(f"Version {VERSION} · {kind}" + (f" · neuestes Release: {stable}" if stable else ""))
+        if not target:
+            self.state.setText("Noch kein Release auf GitHub – im Kanal „Beta“ gibt es jede neue Version.")
+            return
+        t = version_tuple(target)
+        if t > cur:
+            notes = info.get("notes") or []
+            lines = "".join(f"<li><b>{html_escape(v)}</b>: {html_escape(n)}</li>" for v, n in notes[:8])
+            link = info.get("stable_url") if info.get("ref") == info.get("stable_tag") else f"{REPO_URL}/commits/main"
+            self.state.setText(f"<b>Update verfügbar: {html_escape(target)}</b> (installiert: {VERSION}) · "
+                               f"<a href=\"{link}\">Auf GitHub ansehen</a>" + (f"<ul>{lines}</ul>" if lines else ""))
+            self.install_btn.setVisible(True)
+            self.install_btn.setEnabled(True)
+            self.install_btn.setText(f"Auf {target} aktualisieren")
+        elif t < cur and info.get("channel") == "stable":
+            self.state.setText(f"Du hast {VERSION} (Beta). Das neueste Release ist {target} – älter. "
+                               "Der Kanal „Stabil“ meldet sich wieder, sobald ein neueres Release erscheint.")
+            self.install_btn.setVisible(True)
+            self.install_btn.setEnabled(True)
+            self.install_btn.setText(f"Auf Release {target} zurückgehen …")
+        else:
+            self.state.setText(f"Neo Explorer ist aktuell ({VERSION}).")
+
+    def install(self):
+        info = self.info or {}
+        target, ref = info.get("target"), info.get("ref")
+        if not target or not ref:
+            return
+        if version_tuple(target) < version_tuple(VERSION) and QMessageBox.question(
+                self, "Ältere Version", f"Wirklich von {VERSION} auf das ältere Release {target} zurückgehen?") != QMessageBox.Yes:
+            return
+        if not (shutil.which("git") and shutil.which("makepkg") and shutil.which("pkexec")):
+            QMessageBox.warning(self, "Aktualisieren", "Dafür werden git, makepkg (base-devel) und pkexec gebraucht.\n\n"
+                                "Von Hand: cd ~/Neo-Explorer && git pull && ./install.sh --standard")
+            return
+        self.install_btn.setEnabled(False)
+        self.check_btn.setEnabled(False)
+        self.log.setVisible(True)
+        self.log.clear()
+        # Prozess hängt am Hauptfenster: Schließen der Optionen bricht eine laufende Installation nicht ab
+        proc = self.proc = QProcess(self.win)
+        self.win._update_proc = proc
+        proc.setProcessChannelMode(QProcess.MergedChannels)
+
+        def out(p=proc):
+            text = bytes(p.readAllStandardOutput()).decode(errors="replace").rstrip()
+            try:
+                self.log.appendPlainText(text)
+            except RuntimeError:
+                pass
+        proc.readyReadStandardOutput.connect(out)
+
+        def fin(code, _st, t=target, win=self.win):
+            try:
+                self._installed(code, t)
+            except RuntimeError:                   # Optionen schon zu – Meldung in der Statusleiste
+                win.status.setText(f"Neo Explorer {t} installiert – bitte neu starten" if code == 0
+                                   else "Aktualisieren hat nicht geklappt")
+        proc.finished.connect(fin)
+        proc.start("bash", ["-c", update_script(ref)])
+
+    def _installed(self, code, target):
+        self.check_btn.setEnabled(True)
+        if code == 0:
+            self.state.setText(f"<b>Version {html_escape(target)} ist installiert.</b> Zum Übernehmen Neo Explorer neu starten.")
+            self.restart_btn.setVisible(True)
+            QApplication.instance()._update_info = None
+        else:
+            self.state.setText("Aktualisieren hat nicht geklappt – Ausgabe siehe oben. Von Hand: "
+                               "<code>cd ~/Neo-Explorer &amp;&amp; git pull &amp;&amp; ./install.sh --standard</code>")
+            self.install_btn.setEnabled(True)
+
+
+def _deleted(obj):
+    try:
+        from shiboken6 import isValid
+        return not isValid(obj)
+    except ImportError:
+        return False
+
+
+def html_escape(t):
+    return _html.escape(str(t))
+
+
+def restart_app():
+    """Neue Version laden: frisch starten (eigener Prozess), dann alles hier beenden."""
+    exe = shutil.which("neoexplorer") or os.path.abspath(sys.argv[0])
+    subprocess.Popen(["sh", "-c", f"sleep 1; exec {shlex.quote(exe)} --neu"], start_new_session=True,
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    quit_all()
+
+
 class NetDialog(QDialog):
     def __init__(self, parent, name="", url=""):
         super().__init__(parent)
@@ -9502,6 +9945,7 @@ class Explorer(QMainWindow):
         self.tabbar.blockSignals(False)
         self.load_tab(self.tabbar.currentIndex())
         QTimer.singleShot(3000, self.autoconnect_servers)
+        QTimer.singleShot(12000, self.auto_update_check)
 
     def start_location(self):
         """Ort beim Start (Optionen ▸ Verhalten ▸ „Beim Start“)."""
@@ -9834,6 +10278,10 @@ class Explorer(QMainWindow):
         more.addSeparator()
         self._act(more, "document-properties", "Eigenschaften", self.properties, shortcut="Alt+Return")
         self._act(more, "configure|settings-configure", "Optionen", self.show_options, shortcut="Ctrl+,")
+        self.update_action = more.addAction(theme_icon("system-software-update", "update-none"), "Update verfügbar",
+                                            lambda: self.show_options("Über"))
+        self.update_action.setVisible(False)
+        self._act(more, "help-about|documentinfo", "Über Neo Explorer", lambda: self.show_options("Über"))
         prof_menu = more.addMenu("Profil")
         prof_menu.aboutToShow.connect(lambda m=prof_menu: self._fill_profile_menu(m))
         self._act(more, "help-about", f"Über {APP_NAME}", self.about)
@@ -11404,6 +11852,41 @@ class Explorer(QMainWindow):
         dlg = ServerManager(self, select)
         dlg.exec()
         self.fill_sidebar()
+
+    def auto_update_check(self):
+        """Höchstens einmal am Tag still prüfen; Fund erscheint unter Mehr ▸ „Update verfügbar“."""
+        app = QApplication.instance()
+        info = getattr(app, "_update_info", None)
+        if info:
+            self._mark_update(info)
+            return
+        if not self.cfg["updateAuto"] or getattr(app, "_update_checking", False):
+            return
+        if time.time() - int(self.cfg["updateLast"] or 0) < 20 * 3600:
+            return
+        app._update_checking = True
+        job = UpdateCheck(self.cfg["updateChannel"], self)
+        self._update_job = job
+
+        def got(info):
+            app._update_checking = False
+            self.cfg["updateLast"] = int(time.time())
+            app._update_info = info
+            for w in explorers():
+                w._mark_update(info)
+        job.result.connect(got)
+        job.failed.connect(lambda _e: setattr(app, "_update_checking", False))
+        job.start()
+
+    def _mark_update(self, info):
+        t = info.get("target") if info else None
+        new = bool(t) and version_tuple(t) > version_tuple(VERSION)
+        if hasattr(self, "update_action"):
+            self.update_action.setVisible(new)
+            if new:
+                self.update_action.setText(f"Update verfügbar: {t}")
+        if new:
+            self.status.setText(f"Neo Explorer {t} ist verfügbar – Mehr ▸ Update verfügbar")
 
     def autoconnect_servers(self):
         """Server mit „Beim Start verbinden“ still im Hintergrund einhängen (einmal je Programmstart)."""
