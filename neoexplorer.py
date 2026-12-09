@@ -64,7 +64,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComb
 
 APP_NAME = "Neo Explorer"
 APP_ID = "neoexplorer"
-VERSION = "1.3.19"
+VERSION = "1.3.20"
 
 LOCALE = QLocale(QLocale.German, QLocale.Germany)
 MIME_DB = QMimeDatabase()
@@ -208,8 +208,115 @@ def folder_video_share(folder, limit=400):
 def icon_grid(cfg, s, share, fm):
     """Symbolgröße und Raster für die Symbolansichten: Videoordner 16:9 statt quadratisch, Abstände einstellbar."""
     ih = int(round(s * 9 / 16)) if cfg["iconFitAspect"] and share >= 0.6 else s
+    if cfg["density"] == "compact":        # Kompakte Ansicht: alle Abstände enger
+        text_h = fm.lineSpacing() * 2 + 4
+        return QSize(s, ih), QSize(s + max(4, int(cfg["iconGapX"]) // 2), ih + text_h + int(cfg["iconGapY"]) // 2)
     text_h = fm.lineSpacing() * 2 + 12
     return QSize(s, ih), QSize(s + max(8, int(cfg["iconGapX"])), ih + text_h + int(cfg["iconGapY"]))
+
+
+_FIT_CACHE = {}
+_FOLDER_IMGS = {}       # Ordner → (Zeitpunkt, [Bilder]) für die Ordnervorschau
+_FOLDER_ICONS = {}
+
+
+def folder_images(path, n=3):
+    """Die ersten paar Bilder eines Ordners (nur lokale Ordner, höchstens 150 Einträge ansehen)."""
+    now = time.monotonic()
+    hit = _FOLDER_IMGS.get(path)
+    if hit is not None and now - hit[0] < 8:
+        return hit[1]
+    found = []
+    if not is_network(path):
+        try:
+            with os.scandir(path) as it:
+                for k, e in enumerate(it):
+                    if k > 150 or len(found) >= 12:
+                        break
+                    if e.name.startswith("."):
+                        continue
+                    suf = e.name.rpartition(".")[2].lower()
+                    if suf in IMAGE_SUFFIXES and e.is_file():
+                        found.append(e.path)
+        except OSError:
+            pass
+        found = sorted(found, key=lambda p: os.path.basename(p).lower())[:n]
+    if len(_FOLDER_IMGS) > 2000:
+        _FOLDER_IMGS.clear()
+    _FOLDER_IMGS[path] = (now, found)
+    return found
+
+
+def folder_preview_icon(base, pms, size):
+    """Ordnersymbol mit bis zu drei Bildern, die vorn herausschauen (wie Windows 11)."""
+    key = (base.cacheKey(), tuple(p.cacheKey() for p in pms), size)
+    hit = _FOLDER_ICONS.get(key)
+    if hit is not None:
+        return hit
+    if len(_FOLDER_ICONS) > 1500:
+        _FOLDER_ICONS.clear()
+    dpr = 2
+    out = QPixmap(size * dpr, size * dpr)
+    out.fill(Qt.transparent)
+    p = QPainter(out)
+    p.setRenderHint(QPainter.SmoothPixmapTransform)
+    p.setRenderHint(QPainter.Antialiasing)
+    S = size * dpr
+    bp = base.pixmap(S, S)
+    if bp.isNull():                             # kein Ordnersymbol im Theme: schlichte Mappe zeichnen
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(232, 180, 60))
+        p.drawRoundedRect(QRectF(S * 0.06, S * 0.18, S * 0.4, S * 0.2), 3 * dpr, 3 * dpr)
+        p.drawRoundedRect(QRectF(S * 0.06, S * 0.26, S * 0.88, S * 0.62), 4 * dpr, 4 * dpr)
+    else:
+        p.drawPixmap(0, 0, bp.scaled(S, S, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+    card_w, card_h = int(S * 0.46), int(S * 0.36)
+    cx, cy = S // 2, int(S * 0.62)
+    offs = {1: [(0, 0, 0)], 2: [(-0.14, 0.02, -8), (0.14, 0, 6)],
+            3: [(-0.2, 0.03, -10), (0.2, 0.03, 10), (0, 0, 0)]}[len(pms)]
+    for pm, (dx, dy, ang) in zip(pms, offs):
+        sc = pm.scaled(card_w, card_h, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation)
+        p.save()
+        p.translate(cx + dx * S, cy + dy * S)
+        p.rotate(ang)
+        r = QRectF(-card_w / 2, -card_h / 2, card_w, card_h)
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(0, 0, 0, 90))
+        p.drawRoundedRect(r.translated(0, S * 0.012), 3 * dpr, 3 * dpr)
+        p.setBrush(QColor(255, 255, 255))
+        p.drawRoundedRect(r.adjusted(-2 * dpr, -2 * dpr, 2 * dpr, 2 * dpr), 3 * dpr, 3 * dpr)
+        p.drawPixmap(r.toRect(), sc, QRect((sc.width() - card_w) // 2, (sc.height() - card_h) // 2, card_w, card_h))
+        p.restore()
+    p.end()
+    out.setDevicePixelRatio(dpr)
+    ic = QIcon(out)
+    _FOLDER_ICONS[key] = ic
+    return ic
+
+
+def fitted_thumb(pm, path, fit, aspect):
+    """Vorschaubild für die Kachel: mit schwarzen Balken (bars) oder als füllender Ausschnitt (fill)."""
+    key = (path, pm.cacheKey(), fit, round(aspect, 3))
+    hit = _FIT_CACHE.get(key)
+    if hit is not None:
+        return hit
+    if len(_FIT_CACHE) > 3000:
+        _FIT_CACHE.clear()
+    w = max(pm.width(), pm.height(), 64)
+    h = max(16, int(round(w * aspect)))
+    out = QPixmap(w, h)
+    out.fill(QColor(0, 0, 0) if fit == "bars" else Qt.transparent)
+    p = QPainter(out)
+    p.setRenderHint(QPainter.SmoothPixmapTransform)
+    if fit == "fill":
+        sc = pm.scaled(w, h, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation)
+        p.drawPixmap(0, 0, sc, (sc.width() - w) // 2, (sc.height() - h) // 2, w, h)
+    else:
+        sc = pm.scaled(w, h, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+        p.drawPixmap((w - sc.width()) // 2, (h - sc.height()) // 2, sc)
+    p.end()
+    _FIT_CACHE[key] = out
+    return out
 
 
 def video_box(img, w=256, h=144):
@@ -297,11 +404,15 @@ DEFAULTS = {
     "thumbnails": True,
     "windowInProcess": True,    # neues Fenster / Tab herausziehen im laufenden Programm (schnell)
     "menuShortcuts": True,      # Tastenkürzel in Menüs anzeigen
+    "tabDrop": True,            # Dateien auf einen Tab ziehen → Tab wechselt / dorthin ablegen
+    "folderPreview": True,      # Ordnersymbol zeigt Bilder aus dem Ordner (große Symbole)
     "keepRunning": True,        # nach dem letzten Fenster unsichtbar weiterlaufen → neue Fenster sofort
     "autostartBackground": False,  # bei der Anmeldung schon im Hintergrund starten
     "iconGapX": 24,             # Abstand zwischen Symbolen waagrecht (große Symbole, Galerie-Raster)
     "iconGapY": 8,              # … und senkrecht
-    "iconFitAspect": True,      # Raster an die Form der Vorschaubilder anpassen (Videoordner: 16:9 statt quadratisch)
+    "iconFitAspect": True,
+    "uniformTiles": True,       # alle Kacheln gleich hohe Bildfläche – Namen stehen auf einer Linie
+    "imageFit": "fit",          # Bilder in der Kachel: fit (ganz, freie Ränder) | bars (schwarze Balken) | fill (Ausschnitt)      # Raster an die Form der Vorschaubilder anpassen (Videoordner: 16:9 statt quadratisch)
     "netThumbnails": False,
     "confirmTrash": False,
     "statusBar": True,
@@ -1720,6 +1831,13 @@ class CheckDelegate(QStyledItemDelegate):
             return label
         prev = proxy.mapToSource(index.sibling(index.row() - 1, 0))
         return label if proxy.group_of(prev)[0] != key else None
+
+    def initStyleOption(self, option, index):
+        super().initStyleOption(option, index)
+        v = self.view
+        if isinstance(v, QListView) and v.viewMode() == QListView.IconMode and self.win.cfg["uniformTiles"]:
+            # immer die volle Bildfläche – sonst rutscht bei flachen Bildern der Name nach oben
+            option.decorationSize = v.iconSize()
 
     def sizeHint(self, option, index):
         sz = super().sizeHint(option, index)
@@ -3273,6 +3391,8 @@ class FileProxy(QSortFilterProxyModel):
         self.meta = None
         self.show_hidden = False
         self._hidden_cache = {}
+        self._fold_wait = {}
+        self.folder_preview = False
         self.collator = QCollator(LOCALE)
         self.collator.setNumericMode(True)
         self.collator.setCaseSensitivity(Qt.CaseInsensitive)
@@ -3455,10 +3575,26 @@ class FileProxy(QSortFilterProxyModel):
             return int(Qt.AlignRight | Qt.AlignVCenter)
         elif role == Qt.DecorationRole and col == COL_NAME and self.thumbnails:
             path = self.fs.filePath(src)
+            if getattr(self, "folder_preview", False) and self.fs.isDir(src):
+                imgs = folder_images(path)
+                if imgs:
+                    pms = []
+                    for ip in imgs:
+                        pm = self.thumbs.get(ip)
+                        if pm is None:
+                            self._fold_wait[ip] = path
+                        else:
+                            pms.append(pm)
+                    if pms:
+                        return folder_preview_icon(self.fs.fileIcon(src), pms, getattr(self, "tile_px", 96))
+                return super().data(index, role)
             suf = Path(path).suffix[1:].lower()
             if suf in THUMB_SUFFIXES and not self.fs.isDir(src):
                 pm = self.thumbs.get(path)
                 if pm is not None:
+                    fit = getattr(self, "image_fit", "fit")
+                    if fit != "fit" and suf not in VIDEO_SUFFIXES:
+                        pm = fitted_thumb(pm, path, fit, getattr(self, "tile_aspect", 1.0))
                     return QIcon(pm)
                 if getattr(self, "placeholder", True):
                     return placeholder_icon("video" if suf in VIDEO_SUFFIXES else "pdf" if suf == "pdf" else "image")
@@ -3477,6 +3613,13 @@ class FileProxy(QSortFilterProxyModel):
                 self.dataChanged.emit(a.siblingAtColumn(0), a.siblingAtColumn(N_COLS - 1), [Qt.DisplayRole])
 
     def _thumb_updated(self, path):
+        folder = self._fold_wait.pop(path, None)
+        if folder is not None:                  # Bild für eine Ordnervorschau – den Ordner neu zeichnen
+            fsrc = self.fs.index(folder)
+            fidx = self.mapFromSource(fsrc) if fsrc.isValid() else QModelIndex()
+            if fidx.isValid():
+                self.dataChanged.emit(fidx, fidx, [Qt.DecorationRole])
+            return
         src = self.fs.index(path)
         if src.isValid():
             idx = self.mapFromSource(src)
@@ -4704,6 +4847,7 @@ class NeoTabBar(QTabBar):
         self.win = win
         self.hover = -1
         self.setMouseTracking(True)
+        self.setAcceptDrops(True)
 
     def tabSizeHint(self, i):
         h = super().tabSizeHint(i)
@@ -4734,6 +4878,64 @@ class NeoTabBar(QTabBar):
     def minimumTabSizeHint(self, i):
         return QSize(72 if self.win.cfg["tabShrink"] else self.tabSizeHint(i).width(), super().minimumTabSizeHint(i).height())
 
+
+    # ── Dateien auf einen Tab ziehen: kurz warten → Tab wechselt; loslassen → in den Ordner des Tabs ──
+    def _drop_target(self, e):
+        i = self.tabAt(e.position().toPoint())
+        if i < 0:
+            return i, None
+        st = self.win.tab_states.get(self.tabData(i))
+        path = st["path"] if st else None
+        return i, (path if path and path != THIS_PC and os.path.isdir(path) else None)
+
+    def dragEnterEvent(self, e):
+        if self.win.cfg["tabDrop"] and can_accept_drop(e.mimeData()):
+            self.setAcceptDrops(True)
+            e.acceptProposedAction()
+            return
+        e.ignore()
+
+    def dragMoveEvent(self, e):
+        i, path = self._drop_target(e)
+        if not path:
+            self.win.hide_drag_hint()
+            e.ignore()
+            return
+        if i != self.currentIndex():
+            if getattr(self, "_drag_tab", -1) != i:
+                self._drag_tab = i
+                if not hasattr(self, "_switch_timer"):
+                    self._switch_timer = QTimer(self)
+                    self._switch_timer.setSingleShot(True)
+                    self._switch_timer.setInterval(700)
+                    self._switch_timer.timeout.connect(
+                        lambda: 0 <= self._drag_tab < self.count() and self.setCurrentIndex(self._drag_tab))
+                self._switch_timer.start()
+        action = self.win.drop_action_for(e.mimeData(), path)
+        if not (e.possibleActions() & action):
+            action = Qt.CopyAction
+        e.setDropAction(action)
+        e.accept()
+        self.win.show_drag_hint(action, path, self, e.position().toPoint())
+
+    def dragLeaveEvent(self, e):
+        self._drag_tab = -1
+        if hasattr(self, "_switch_timer"):
+            self._switch_timer.stop()
+        self.win.hide_drag_hint()
+
+    def dropEvent(self, e):
+        self.dragLeaveEvent(e)
+        _i, path = self._drop_target(e)
+        if not path:
+            e.ignore()
+            return
+        action = self.win.drop_action_for(e.mimeData(), path)
+        if not (e.possibleActions() & action):
+            action = Qt.CopyAction
+        self.win.handle_drop(e.mimeData(), path)
+        e.setDropAction(action)
+        e.accept()
 
     def mouseMoveEvent(self, e):
         i = self.tabAt(e.position().toPoint())
@@ -6660,6 +6862,7 @@ class OptionsDialog(QDialog):
                                                      ("active", "Nur beim aktiven Tab")]))
         f.addRow("", check("tabIcons", "Symbol im Tab anzeigen"))
         f.addRow("", check("tabShrink", "Bei vielen Tabs schmaler werden (statt zu scrollen)"))
+        f.addRow("", check("tabDrop", "Dateien auf einen Tab ziehen: Tab wechselt, Loslassen legt dort ab"))
         f.addRow("Zahnrad (Optionen):", combo("gearPos", [("cmdbar", "Rechts in der Befehlsleiste"),
                                                           ("title", "In der Titelleiste"), ("status", "Unten in der Statusleiste"),
                                                           ("off", "Ausblenden")]))
@@ -6874,6 +7077,11 @@ class OptionsDialog(QDialog):
         f.addRow("", check("thumbnails", "Vorschaubilder statt Symbolen anzeigen"))
         f.addRow("", check("thumbPlaceholder", "Bis das Vorschaubild da ist: ruhige Fläche statt Dateisymbol"))
         f.addRow("", check("iconFitAspect", "Raster an die Vorschaubilder anpassen (Videoordner im 16:9-Format)"))
+        f.addRow("", check("uniformTiles", "Alle Kacheln gleich groß – Namen auf einer Linie"))
+        f.addRow("", check("folderPreview", "Ordnersymbole zeigen Bilder aus dem Ordner (ab mittleren Symbolen)"))
+        f.addRow("Bilder in Kacheln:", combo("imageFit", [("fit", "Ganz zeigen (freie Ränder)"),
+                                                           ("bars", "Ganz zeigen mit schwarzen Balken"),
+                                                           ("fill", "Kachel füllen (Ränder abschneiden)")]))
         f.addRow("Abstand Symbole waagrecht:", slider("iconGapX", 0, 80))
         f.addRow("Abstand Symbole senkrecht:", slider("iconGapY", 0, 80))
         f.addRow("Vorschaufenster:", combo("previewInfo", [("full", "Vorschau + Details"), ("compact", "Vorschau + Name"),
@@ -7385,6 +7593,7 @@ class Explorer(QMainWindow):
         self.engine.finished.connect(lambda: QTimer.singleShot(100, self._copy_idle))
         self.mounts = []
         self.tab_states, self.next_tab = {}, 1
+        self.closed_tabs = []
         self._iconed = []
         self.base_icon_theme = QIcon.themeName()
         self.colors = DARK
@@ -7626,6 +7835,9 @@ class Explorer(QMainWindow):
         self.tabbar.setDrawBase(False)
         self.tabbar.setIconSize(QSize(16, 16))
         self.tabbar.currentChanged.connect(self.load_tab)
+        self.tabbar.tabMoved.connect(lambda *_: self.save_tabs_soon())
+        self.tabbar.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.tabbar.customContextMenuRequested.connect(self.tab_menu)
         self.tabbar.tabBarDoubleClicked.connect(lambda i: self.new_tab() if i < 0 else None)
         self.tabbar.installEventFilter(self)
         lay.addWidget(self.tabbar)
@@ -8378,6 +8590,7 @@ class Explorer(QMainWindow):
         sc("Ctrl+N", lambda: self.new_window(self.current))
         sc("Ctrl+T", self.new_tab)
         sc("Ctrl+W", lambda: self.close_tab(self.tabbar.currentIndex()))
+        sc("Ctrl+Shift+T", self.reopen_tab)
         sc("Ctrl+Tab", lambda: self.tabbar.setCurrentIndex((self.tabbar.currentIndex() + 1) % self.tabbar.count()))
         sc("Ctrl+Shift+Tab", lambda: self.tabbar.setCurrentIndex((self.tabbar.currentIndex() - 1) % self.tabbar.count()))
         sc("Ctrl+,", self.show_options)
@@ -8652,8 +8865,67 @@ class Explorer(QMainWindow):
         if self.tabbar.count() == 1:
             self.close()
             return
-        self.tab_states.pop(self.tabbar.tabData(i), None)
+        st = self.tab_states.pop(self.tabbar.tabData(i), None)
+        if st:
+            self.closed_tabs.append((i, {"path": st["path"], "history": list(st.get("history", [st["path"]])),
+                                         "hpos": st.get("hpos", 0)}))
+            del self.closed_tabs[:-25]
         self.tabbar.removeTab(i)
+        self.save_tabs_soon()
+
+    def tab_menu(self, pos):
+        i = self.tabbar.tabAt(pos)
+        m = QMenu(self)
+        m.addAction("Neuer Tab\tStrg+T", self.new_tab)
+        a = m.addAction("Geschlossenen Tab wieder öffnen\tStrg+Umschalt+T", self.reopen_tab)
+        a.setEnabled(bool(self.closed_tabs))
+        if i >= 0:
+            m.addSeparator()
+            m.addAction("Tab schließen\tStrg+W", lambda: self.close_tab(i))
+            o = m.addAction("Andere Tabs schließen",
+                            lambda: [self.close_tab(k) for k in range(self.tabbar.count() - 1, -1, -1) if k != i])
+            o.setEnabled(self.tabbar.count() > 1)
+        m.exec(self.tabbar.mapToGlobal(pos))
+
+    def reopen_tab(self):
+        """Zuletzt geschlossenen Tab wieder öffnen (Strg+Umschalt+T) – mit seinem Verlauf."""
+        while self.closed_tabs:
+            i, st = self.closed_tabs.pop()
+            p = st["path"]
+            if p == THIS_PC or p in VIRTUAL or os.path.isdir(p):
+                break
+        else:
+            self.status.setText("Kein geschlossener Tab zum Wiederherstellen")
+            return
+        self.add_tab(p, activate=False)
+        last = self.tabbar.count() - 1
+        tid = self.tabbar.tabData(last)
+        self.tab_states[tid].update(history=st["history"] or [p], hpos=min(st["hpos"], len(st["history"]) - 1))
+        if 0 <= i < last:
+            self.tabbar.moveTab(last, i)
+            last = i
+        self.tabbar.setCurrentIndex(last)
+
+    def save_tabs_soon(self):
+        """Offene Tabs laufend sichern – nach einem Absturz kommt beim nächsten Start alles wieder."""
+        if getattr(self, "secondary", False) or not hasattr(self, "tabbar"):
+            return
+        if not hasattr(self, "_tabs_timer"):
+            self._tabs_timer = QTimer(self)
+            self._tabs_timer.setSingleShot(True)
+            self._tabs_timer.setInterval(1500)
+            self._tabs_timer.timeout.connect(self._save_tabs)
+        self._tabs_timer.start()
+
+    def _save_tabs(self):
+        if self.isHidden() or not self.tabbar.count():
+            return
+        tabs = [self.tab_states[self.tabbar.tabData(i)]["path"] for i in range(self.tabbar.count())
+                if self.tabbar.tabData(i) in self.tab_states]
+        self.cfg["tabs"] = [p for p in tabs if p == THIS_PC or not is_network(p)] or [HOME]
+        self.settings.setValue("currentTab", self.tabbar.currentIndex())
+        self.cfg.s.sync()
+        self.settings.sync()
 
     def state(self):
         return self.tab_states[self.tabbar.tabData(self.tabbar.currentIndex())]
@@ -8675,6 +8947,7 @@ class Explorer(QMainWindow):
         self.tabbar.setTabText(i, title_for(path))
         self.tabbar.setTabIcon(i, self._tab_icon(path))
         self.tabbar.setTabToolTip(i, remote_url(path) or path)
+        self.save_tabs_soon()
 
     # ── Navigation ──
     def view(self):
@@ -9298,6 +9571,7 @@ class Explorer(QMainWindow):
         elif mode == "custom":
             self.icon_size = max(48, min(256, size if size else self.cfg["iconSize"]))
         on_pc = self.current == THIS_PC
+        self.proxy.folder_preview = False
         if results:
             self.results.set_mode(mode, self.icon_size)
         elif mode == "details":
@@ -9339,6 +9613,10 @@ class Explorer(QMainWindow):
                 isz, grid = icon_grid(self.cfg, s, share, self.icons.fontMetrics())
                 self.icons.setIconSize(isz)
                 self.icons.setGridSize(grid)
+                self.proxy.tile_aspect = isz.height() / max(1, isz.width())
+                self.proxy.image_fit = self.cfg["imageFit"]
+                self.proxy.tile_px = isz.width()
+                self.proxy.folder_preview = self.cfg["folderPreview"] and s >= 64
             if not on_pc:
                 self.views.setCurrentWidget(self.icons)
         for k, a in self.view_actions.items():
