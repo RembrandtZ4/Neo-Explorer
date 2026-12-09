@@ -32,7 +32,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComb
 
 APP_NAME = "Neo Explorer"
 APP_ID = "neoexplorer"
-VERSION = "1.3.16"
+VERSION = "1.3.17"
 
 LOCALE = QLocale(QLocale.German, QLocale.Germany)
 MIME_DB = QMimeDatabase()
@@ -10783,9 +10783,35 @@ class Explorer(QMainWindow):
         if t in (QEvent.DragEnter, QEvent.DragMove) and self._is_file_viewport(obj):
             return self._file_drag_move(obj, ev)
         if t == QEvent.Drop and self._is_file_viewport(obj):
+            # Ablegen selbst erledigen statt Qt zu überlassen: Kommt das Ziehen aus derselben Liste und ist die
+            # Aktion „Verschieben“, versucht Qt sonst die Kacheln intern umzusetzen und legt gar nichts ab
             self._drop_hover = None
             obj.update()
-            return False
+            self.hide_drag_hint()
+            v = self._view_of(obj)
+            md = ev.mimeData()
+            if v is None or not can_accept_drop(md) or self.current in VIRTUAL or self.current == THIS_PC:
+                return False
+            target = self.current
+            idx = v.indexAt(ev.position().toPoint())
+            if idx.isValid():
+                p = self.fs.filePath(self.proxy.mapToSource(idx.siblingAtColumn(0)))
+                if os.path.isdir(p):
+                    target = p
+            if md.hasUrls() and any(u.isLocalFile() and os.path.abspath(u.toLocalFile()) == os.path.abspath(target)
+                                    for u in md.urls()):
+                ev.ignore()
+                return True
+            action = self.drop_action_for(md, target)
+            if BAND_DEBUG:
+                print(f"[rahmen] Ablegen auf {target} ({action})", flush=True)
+            ok = self.handle_drop(md, target)
+            if ok is not False:
+                ev.setDropAction(action if ev.possibleActions() & action else Qt.CopyAction)
+                ev.accept()
+            else:
+                ev.ignore()
+            return True
         if t in (QEvent.MouseButtonPress, QEvent.MouseMove) and self._is_file_viewport(obj, own_drag=True):
             if self._own_drag_mouse(obj, ev):
                 return True
