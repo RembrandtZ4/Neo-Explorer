@@ -70,7 +70,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QColo
 
 APP_NAME = "Neo Explorer"
 APP_ID = "neoexplorer"
-VERSION = "1.3.27"
+VERSION = "1.3.28"
 
 LOCALE = QLocale(QLocale.German, QLocale.Germany)
 MIME_DB = QMimeDatabase()
@@ -2994,6 +2994,60 @@ def hide_password(text):
     return re.sub(r"^([^/@:\s]+):[^@/\s]*@", r"\1@", text)
 
 
+def _proc_tree(pid):
+    """pid und alle Nachkommen (KIO startet die Worker als Kindprozesse von kioclient)."""
+    kids = {}
+    try:
+        for d in os.listdir("/proc"):
+            if d.isdigit():
+                try:
+                    with open(f"/proc/{d}/stat") as f:
+                        ppid = int(f.read().rsplit(")", 1)[1].split()[1])
+                    kids.setdefault(ppid, []).append(int(d))
+                except (OSError, ValueError, IndexError):
+                    pass
+    except OSError:
+        return [pid]
+    out, todo = [], [pid]
+    while todo:
+        p = todo.pop()
+        out.append(p)
+        todo += kids.get(p, [])
+    return out
+
+
+def source_read_pos(pid, src, track):
+    """Wie weit ist die Quelldatei gelesen? Lesezeiger aus /proc/<pid>/fdinfo des Prozesses, der sie offen hat
+    (bei smb liest der Worker die Datei selbst – kioclient sieht die Daten gar nicht)."""
+    real = os.path.realpath(src)
+    hit = track.get("fd")
+    if hit:
+        try:
+            with open(f"/proc/{hit[0]}/fdinfo/{hit[1]}") as f:
+                for line in f:
+                    if line.startswith("pos:"):
+                        track["last"] = int(line.split()[1])
+                        return track["last"]
+        except (OSError, ValueError):
+            track.pop("fd", None)
+    now = time.monotonic()
+    if now - track.get("scan", 0) < 0.6:             # /proc nicht bei jedem Takt durchsuchen
+        return track.get("last", 0)
+    track["scan"] = now
+    for p in _proc_tree(pid):
+        try:
+            for fd in os.listdir(f"/proc/{p}/fd"):
+                try:
+                    if os.readlink(f"/proc/{p}/fd/{fd}") == real:
+                        track["fd"] = (p, fd)
+                        return source_read_pos(pid, src, track)
+                except OSError:
+                    continue
+        except OSError:
+            continue
+    return track.get("last", 0)
+
+
 def kio_url(path):
     """kio-fuse-Pfad → vollständige KIO-Adresse (mit Anmeldename, sauber kodiert) für kioclient."""
     m = kiofuse_match(path)
@@ -4391,6 +4445,7 @@ class CopyEngine(QThread):
         base = s["bytes_done"]
         local_dst = not kiofuse_match(dp)
         stopped = False
+        track = {}
         try:
             while proc.poll() is None:
                 if not self.pause_ev.is_set() and not stopped:
@@ -4414,12 +4469,19 @@ class CopyEngine(QThread):
                         except OSError:
                             pass
                 else:
-                    try:
-                        with open(f"/proc/{proc.pid}/io") as fio:
-                            io = dict(line.split(": ") for line in fio.read().split("\n") if ": " in line)
-                        done = int(io.get("rchar", 0)) - 4 * 1024 ** 2   # Programmstart liest ein paar MB
-                    except (OSError, ValueError):
-                        pass
+                    done = source_read_pos(proc.pid, sp, track)
+                    if not done and "fd" not in track:     # Worker nicht gefunden: gelesene Bytes aller Prozesse
+                        rc = 0
+                        for p_ in _proc_tree(proc.pid):
+                            try:
+                                with open(f"/proc/{p_}/io") as fio:
+                                    for line in fio:
+                                        if line.startswith("rchar:"):
+                                            rc += int(line.split()[1])
+                            except (OSError, ValueError):
+                                pass
+                        track.setdefault("rbase", rc)
+                        done = rc - track["rbase"]
                 done = max(s["file_done"], min(max(0, done), max(0, size - 1)))
                 s["bytes_done"] = base + done
                 s["file_done"] = done
