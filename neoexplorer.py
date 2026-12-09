@@ -70,7 +70,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QColo
 
 APP_NAME = "Neo Explorer"
 APP_ID = "neoexplorer"
-VERSION = "1.3.30"
+VERSION = "1.3.31"
 
 LOCALE = QLocale(QLocale.German, QLocale.Germany)
 MIME_DB = QMimeDatabase()
@@ -2994,6 +2994,23 @@ def hide_password(text):
     return re.sub(r"^([^/@:\s]+):[^@/\s]*@", r"\1@", text)
 
 
+def net_bytes():
+    """(empfangen, gesendet) aller Netzwerkschnittstellen außer lo."""
+    rx = tx = 0
+    try:
+        with open("/proc/net/dev") as f:
+            for line in f.readlines()[2:]:
+                name, _sep, rest = line.partition(":")
+                if name.strip() == "lo":
+                    continue
+                v = rest.split()
+                rx += int(v[0])
+                tx += int(v[8])
+    except (OSError, ValueError, IndexError):
+        pass
+    return rx, tx
+
+
 def _proc_tree(pid):
     """pid und alle Nachkommen (KIO startet die Worker als Kindprozesse von kioclient)."""
     kids = {}
@@ -4491,19 +4508,12 @@ class CopyEngine(QThread):
                         except OSError:
                             pass
                 else:
+                    # Hochladen: KIO-Worker läuft nicht immer als Kindprozess – darum zusätzlich die gesendeten
+                    # Bytes des Rechners zählen (/proc/net/dev); der größere Wert gilt
                     done = source_read_pos(proc.pid, sp, track)
-                    if not done and "fd" not in track:     # Worker nicht gefunden: gelesene Bytes aller Prozesse
-                        rc = 0
-                        for p_ in _proc_tree(proc.pid):
-                            try:
-                                with open(f"/proc/{p_}/io") as fio:
-                                    for line in fio:
-                                        if line.startswith("rchar:"):
-                                            rc += int(line.split()[1])
-                            except (OSError, ValueError):
-                                pass
-                        track.setdefault("rbase", rc)
-                        done = rc - track["rbase"]
+                    tx = net_bytes()[1]
+                    track.setdefault("tx0", tx)
+                    done = max(done, tx - track["tx0"])
                 if size and done < 64 * 1024 and time.monotonic() - t_start > 8:
                     os.killpg(proc.pid, signal.SIGKILL)   # nach 8 s kaum etwas übertragen: KIO hängt (z. B. Anmeldung)
                     proc.wait()
