@@ -67,7 +67,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QColo
 
 APP_NAME = "Neo Explorer"
 APP_ID = "neoexplorer"
-VERSION = "1.3.24"
+VERSION = "1.3.25"
 
 LOCALE = QLocale(QLocale.German, QLocale.Germany)
 MIME_DB = QMimeDatabase()
@@ -431,6 +431,8 @@ DEFAULTS = {
     "uniformTiles": True,       # alle Kacheln gleich hohe Bildfläche – Namen stehen auf einer Linie
     "imageFit": "fit",          # Bilder in der Kachel: fit (ganz, freie Ränder) | bars (schwarze Balken) | fill (Ausschnitt)      # Raster an die Form der Vorschaubilder anpassen (Videoordner: 16:9 statt quadratisch)
     "netThumbnails": False,
+    "netMedia": False,
+    "kioCopy": True,            # Netzlaufwerke direkt über KIO kopieren (schneller als über kio-fuse)          # Länge/Abmessungen/Interpret auch auf Netzlaufwerken auslesen (liest jede Datei an)
     "confirmTrash": False,
     "statusBar": True,
     "previewPane": False,
@@ -2985,6 +2987,20 @@ def hide_password(text):
     return re.sub(r"^([^/@:\s]+):[^@/\s]*@", r"\1@", text)
 
 
+def kio_url(path):
+    """kio-fuse-Pfad → vollständige KIO-Adresse (mit Anmeldename, sauber kodiert) für kioclient."""
+    m = kiofuse_match(path)
+    if not m:
+        return None
+    rest = path[len(m.group(1)) + len(m.group(2)) + 1:].lstrip("/")
+    auth, _sep, sub = rest.partition("/")
+    u = QUrl()
+    u.setScheme(m.group(2))
+    u.setAuthority(auth, QUrl.TolerantMode)
+    u.setPath("/" + sub, QUrl.DecodedMode)
+    return u.toString(QUrl.FullyEncoded) if u.isValid() and u.host() else None
+
+
 def remote_url(path):
     """Lokalen kio-fuse-Pfad zurück in die Netzwerkadresse übersetzen (für Adressleiste und Tabs)."""
     m = kiofuse_match(path)
@@ -3517,6 +3533,12 @@ class MetaCache(QObject):
                 self.pool.start(MetaJob(path, kind, self.signals))
         return None
 
+    def drop_queued(self):
+        """Noch nicht gestartete Aufträge verwerfen (Ordnerwechsel) – laufende dürfen fertig werden."""
+        self.pool.clear()
+        self.held = []
+        self.pending.clear()
+
     def _release(self):
         self._hold_timer = False
         held, self.held = self.held, []
@@ -3619,22 +3641,36 @@ class FileProxy(QSortFilterProxyModel):
         refilter(self)
 
     def hidden_names(self, folder):
-        """Namen aus der .hidden-Datei eines Ordners (wie Dolphin/KDE)."""
+        """Namen aus der .hidden-Datei eines Ordners (wie Dolphin/KDE). Je Ordner nur alle paar Sekunden
+        nachsehen – vorher wurde für jede Zeile gefragt, auf Netzlaufwerken hunderte Anfragen pro Ordner."""
+        now = time.monotonic()
+        c = self._hidden_cache.get(folder)
+        ttl = 30 if c and c[3] else 3
+        if c and now - c[0] < ttl:
+            return c[2]
         f = os.path.join(folder, ".hidden")
         try:
             mt = os.stat(f).st_mtime
         except OSError:
-            self._hidden_cache.pop(folder, None)
-            return set()
-        c = self._hidden_cache.get(folder)
-        if c and c[0] == mt:
-            return c[1]
-        try:
-            names = {l.strip() for l in open(f, errors="replace") if l.strip()}
-        except OSError:
-            names = set()
-        self._hidden_cache[folder] = (mt, names)
+            mt = None
+        if c and c[1] == mt:
+            self._hidden_cache[folder] = (now, mt, c[2], c[3])
+            return c[2]
+        names = set()
+        if mt is not None:
+            try:
+                names = {l.strip() for l in open(f, errors="replace") if l.strip()}
+            except OSError:
+                pass
+        net = c[3] if c else is_network(folder)
+        self._hidden_cache[folder] = (now, mt, names, net)
         return names
+
+    def forget_hidden(self, folder=None):
+        if folder is None:
+            self._hidden_cache.clear()
+        else:
+            self._hidden_cache.pop(folder, None)
 
     def filterAcceptsRow(self, row, parent):
         if parent == self.root_source:
@@ -3644,8 +3680,9 @@ class FileProxy(QSortFilterProxyModel):
                     return False
             if not self.show_hidden:
                 folder = self.fs.filePath(parent)
-                if folder and os.path.exists(os.path.join(folder, ".hidden")):
-                    if self.fs.fileName(self.fs.index(row, 0, parent)) in self.hidden_names(folder):
+                if folder:
+                    names = self.hidden_names(folder)
+                    if names and self.fs.fileName(self.fs.index(row, 0, parent)) in names:
                         return False
         return True
 
@@ -3684,11 +3721,12 @@ class FileProxy(QSortFilterProxyModel):
         """Werte der zusätzlichen Spalten (Medien-Infos aus dem Hintergrund)."""
         fs = self.fs
         if col == COL_CREATED:
-            dt = QFileInfo(fs.filePath(src)).birthTime()
+            fi = fs.fileInfo(src)                  # vom Modell zwischengespeichert – kein neues stat (Netz!)
+            dt = fi.birthTime()
             if not dt.isValid():
-                dt = QFileInfo(fs.filePath(src)).metadataChangeTime()
+                dt = fi.metadataChangeTime()
             return LOCALE.toString(dt, "dd.MM.yyyy HH:mm") if display else dt
-        if fs.isDir(src) or self.meta is None:
+        if fs.isDir(src) or self.meta is None or not getattr(self, "meta_ok", True):
             return "" if display else None
         path = fs.filePath(src)
         suf = Path(path).suffix[1:].lower()
@@ -4011,6 +4049,7 @@ class CopyEngine(QThread):
         self.pause_ev.set()
         self.cancel_task = self.cancel_all = self.skip_file = False
         self.verify = False
+        self.kio_direct = True
         self.current = None
         self._snap = {}
         self._last_emit = 0.0
@@ -4219,36 +4258,29 @@ class CopyEngine(QThread):
             copy_meta(sp, dp, res)
         return ok
 
+    def _wait_pause(self):
+        s = self._snap
+        if not self.pause_ev.is_set():
+            t0 = time.monotonic()
+            self._emit(True)
+            self.pause_ev.wait()
+            s["paused_for"] += time.monotonic() - t0
+
     def _copy_file(self, sp, dp, size, res):
         s = self._snap
         s.update(name=os.path.basename(sp), src=sp, file_done=0, file_total=size, verifying=False)
         self._emit(True)
         h = hashlib.blake2b(digest_size=32) if self.verify else None
-        with open(sp, "rb") as fi, open(dp, "wb") as fo:
-            while True:
-                if not self.pause_ev.is_set():
-                    t0 = time.monotonic()
-                    self._emit(True)
-                    self.pause_ev.wait()
-                    s["paused_for"] += time.monotonic() - t0
-                if self.cancel_task:
-                    raise CancelTask()
-                if self.skip_file:
-                    raise SkipFile()
-                b = fi.read(CHUNK)
-                if not b:
-                    break
-                fo.write(b)
-                if h is not None:
-                    h.update(b)
-                s["file_done"] += len(b)
-                s["bytes_done"] += len(b)
-                self._emit()
-            if h is not None:
-                fo.flush()
-                os.fsync(fo.fileno())
-                drop_cache(fo.fileno())
-        copy_meta(sp, dp, res)
+        if self.kio_direct and (kiofuse_match(sp) or kiofuse_match(dp)) and KIOCLIENT and kio_url(dp if kiofuse_match(dp) else sp):
+            self._copy_kio(sp, dp, size)
+            if h is not None:                      # Prüfsumme der Quelle für den Vergleich danach
+                got = file_hash(sp, self)
+                if got is None:
+                    raise CancelTask() if self.cancel_task else SkipFile()
+                h = got
+        else:
+            h = self._copy_stream(sp, dp, size, h)
+            copy_meta(sp, dp, res)
         s["files_done"] += 1
         if h is not None:
             s["verifying"] = True
@@ -4258,11 +4290,130 @@ class CopyEngine(QThread):
                 if self.cancel_task:
                     raise CancelTask()
                 raise SkipFile()
-            if got != h.hexdigest():
+            if got != (h if isinstance(h, str) else h.hexdigest()):
                 res["verify_failed"].append(dp)
             else:
                 res["verified"] += 1
             s["verifying"] = False
+
+
+    def _copy_stream(self, sp, dp, size, h):
+        """Lesen und Schreiben gleichzeitig: ein Lese-Thread füllt eine Warteschlange, hier wird geschrieben.
+        Vorher lief beides abwechselnd – im Netzwerk wartete jedes Stück auf das vorige."""
+        import queue
+        import threading
+        s = self._snap
+        net = bool(kiofuse_match(sp) or kiofuse_match(dp)) or is_network(os.path.dirname(dp))
+        chunk = CHUNK * 4 if net else CHUNK
+        q = queue.Queue(maxsize=4)
+        stop = threading.Event()
+
+        def reader():
+            try:
+                with open(sp, "rb") as fi:
+                    while not stop.is_set():
+                        b = fi.read(chunk)
+                        q.put(b)
+                        if not b:
+                            return
+            except BaseException as e:  # noqa: BLE001
+                q.put(e)
+
+        t = threading.Thread(target=reader, daemon=True)
+        t.start()
+        try:
+            with open(dp, "wb") as fo:
+                while True:
+                    self._wait_pause()
+                    if self.cancel_task:
+                        raise CancelTask()
+                    if self.skip_file:
+                        raise SkipFile()
+                    b = q.get()
+                    if isinstance(b, BaseException):
+                        raise b
+                    if not b:
+                        break
+                    fo.write(b)
+                    if h is not None:
+                        h.update(b)
+                    s["file_done"] += len(b)
+                    s["bytes_done"] += len(b)
+                    self._emit()
+                if h is not None:
+                    fo.flush()
+                    os.fsync(fo.fileno())
+                    drop_cache(fo.fileno())
+        finally:
+            stop.set()
+            while t.is_alive():                    # Leser freigeben, falls er an der vollen Warteschlange hängt
+                try:
+                    q.get_nowait()
+                except queue.Empty:
+                    t.join(0.05)
+        return h
+
+    def _copy_kio(self, sp, dp, size):
+        """Netzlaufwerk (kio-fuse): direkt über KIO kopieren wie Dolphin – ohne den Umweg über das
+        FUSE-Dateisystem (das schreibt erst lokal zwischen und lädt danach hoch). Fortschritt aus /proc/…/io."""
+        import signal
+        s = self._snap
+        src = kio_url(sp) if kiofuse_match(sp) else QUrl.fromLocalFile(sp).toString(QUrl.FullyEncoded)
+        dst = kio_url(dp) if kiofuse_match(dp) else QUrl.fromLocalFile(dp).toString(QUrl.FullyEncoded)
+        env = dict(os.environ)
+        env["QT_QPA_PLATFORM"] = "offscreen"      # kein Fenster, keine Rückfragen
+        proc = subprocess.Popen([KIOCLIENT, "--noninteractive", "copy", "--overwrite", src, dst],
+                                stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, env=env)
+        base = s["bytes_done"]
+        local_dst = not kiofuse_match(dp)
+        stopped = False
+        try:
+            while proc.poll() is None:
+                if not self.pause_ev.is_set() and not stopped:
+                    proc.send_signal(signal.SIGSTOP)
+                    stopped = True
+                if stopped and self.pause_ev.is_set():
+                    proc.send_signal(signal.SIGCONT)
+                    stopped = False
+                if stopped:
+                    self._wait_pause()
+                    continue
+                if self.cancel_task or self.skip_file:
+                    proc.kill()
+                    proc.wait()
+                    raise CancelTask() if self.cancel_task else SkipFile()
+                done = 0
+                if local_dst:
+                    for cand in (dp, dp + ".part"):
+                        try:
+                            done = max(done, os.stat(cand).st_size)
+                        except OSError:
+                            pass
+                else:
+                    try:
+                        with open(f"/proc/{proc.pid}/io") as fio:
+                            io = dict(line.split(": ") for line in fio.read().split("\n") if ": " in line)
+                        done = int(io.get("rchar", 0)) - 4 * 1024 ** 2   # Programmstart liest ein paar MB
+                    except (OSError, ValueError):
+                        pass
+                done = max(s["file_done"], min(max(0, done), max(0, size - 1)))
+                s["bytes_done"] = base + done
+                s["file_done"] = done
+                self._emit()
+                time.sleep(0.2)
+        finally:
+            if stopped and proc.poll() is None:
+                proc.send_signal(signal.SIGCONT)
+        if proc.returncode != 0:
+            err = (proc.stderr.read() or b"").decode(errors="replace").strip()
+            raise OSError(err or f"KIO-Kopie fehlgeschlagen (Code {proc.returncode})")
+        s["bytes_done"] = base + size
+        s["file_done"] = size
+        self._emit(True)
+        try:
+            os.stat(dp)                            # kio-fuse soll die neue Datei gleich kennen
+        except OSError:
+            pass
 
 
 class NeoTitle(QWidget):
@@ -7602,6 +7753,7 @@ class OptionsDialog(QDialog):
         f.addRow("", check("previewPlayer", "Videos und Musik in der Vorschau abspielen"))
         f.addRow("", check("previewAutoplay", "… automatisch abspielen"))
         f.addRow("", check("netThumbnails", "Vorschaubilder auch auf Netzlaufwerken"))
+        f.addRow("", check("netMedia", "Medien-Infos (Länge, Abmessungen, Interpret) auch auf Netzlaufwerken – bremst große Ordner"))
         f.addRow("", check("statusBar", "Statusleiste anzeigen"))
         f.addRow("", check("infoTips", "Infotip beim Drüberfahren (Typ, Größe, Datum)"))
         f.addRow("", check("folderSizes", "Ordnergröße anzeigen (wird im Hintergrund berechnet, nicht auf Netzlaufwerken)"))
@@ -7636,6 +7788,7 @@ class OptionsDialog(QDialog):
                                                        ("system", "KDE-Systemanzeige (Benachrichtigung)")]))
         f.addRow("", check("copyQueue", "Neue Aufträge in die Warteschlange stellen"))
         f.addRow("Prüfen:", check("copyVerify", "Nach dem Kopieren prüfen (Prüfsumme von der Platte)"))
+        f.addRow("Netzwerk:", check("kioCopy", "Netzlaufwerke direkt über KDE (KIO) kopieren – so schnell wie Dolphin"))
         f.addRow("", dim("Die KDE-Systemanzeige nutzt kioclient. Prüfen, Pause und Warteschlange gibt es nur im eigenen Fenster."))
         f.addRow("Balken:", check("copyBarLikeDrive", "Wie die Speicherbalken unter „Dieser PC“ (Höhe, Farbe, Ecken)"))
         f.addRow("Gesamt – Höhe:", slider("copyBarHeight", 2, 24))
@@ -8250,7 +8403,6 @@ class ServerManager(QDialog):
         if getattr(self, "_loading", False):
             return
         srv = self.cur = self._srv()
-        self.form_box.setEnabled(srv is not None)
         self._loading = True
         srv = srv or {}
         self.f_name.setText(srv.get("name", ""))
@@ -8276,8 +8428,18 @@ class ServerManager(QDialog):
         self.f_url.setText(hide_password(server_url(self.cur)) if self.cur else "")
 
     def _store(self, regroup=False):
-        if getattr(self, "_loading", False) or self.cur is None:
+        if getattr(self, "_loading", False):
             return
+        if self.cur is None:                       # Felder ohne gewählten Server ausgefüllt → neuen anlegen
+            self.cur = dict(id=hashlib.md5(os.urandom(8)).hexdigest()[:10], sidebar=True, autoconnect=False)
+            self.items.append(self.cur)
+            self._loading = True
+            sel = self.cur["id"]
+            it = QTreeWidgetItem(self.tree, ["Neuer Server"])
+            it.setIcon(0, theme_icon("network-server", "folder-network"))
+            it.setData(0, Qt.UserRole, sel)
+            self.tree.setCurrentItem(it)
+            self._loading = False
         srv = self.cur
         srv.update(name=self.f_name.text().strip(), group=self.f_group.currentText().strip(),
                    proto=self.f_proto.currentData(), host=self.f_host.text().strip(), port=self.f_port.value(),
@@ -10433,6 +10595,8 @@ class Explorer(QMainWindow):
         self.proxy.group = cfg["groupBy"] if cfg["groupBy"] in dict(GROUPS) else "none"
         if getattr(self, "current", None) and self.current != THIS_PC:
             self.proxy.folder_sizes = cfg["folderSizes"] and not is_network(self.current)
+            self.proxy.meta_ok = cfg["netMedia"] or not is_network(self.current)
+            self.proxy.forget_hidden()
         self.details.setUniformRowHeights(self.proxy.group == "none")
         for k, a in getattr(self, "group_actions", {}).items():
             a.setChecked(k == self.proxy.group)
@@ -10739,7 +10903,10 @@ class Explorer(QMainWindow):
             return
         self.fs.setRootPath(path)
         src = self.fs.index(path)
-        self.proxy.folder_sizes = self.cfg["folderSizes"] and not is_network(path)
+        net = is_network(path)
+        self.proxy.folder_sizes = self.cfg["folderSizes"] and not net
+        self.proxy.meta_ok = self.cfg["netMedia"] or not net
+        self.meta.drop_queued()                    # Medien-Infos des alten Ordners nicht mehr abarbeiten
         self.proxy.set_root(src)
         idx = self.proxy.mapFromSource(src)
         self.details.setRootIndex(idx)
@@ -10814,6 +10981,7 @@ class Explorer(QMainWindow):
     def refresh(self):
         self.thumbs.clear()
         self.meta.clear()
+        self.proxy.forget_hidden()
         self.fill_sidebar()
         if self.views.currentWidget() is self.results and self.current not in VIRTUAL:
             self._start_deep_search()
@@ -11958,6 +12126,7 @@ class Explorer(QMainWindow):
         if self.cfg["copyDisplay"] == "system" and KIOCLIENT:
             self._run_kio(jobs, move)
             return
+        self.engine.kio_direct = self.cfg["kioCopy"]
         self.engine.add(jobs, move, self.cfg["copyVerify"], target)
         if self.engine.pending():
             self.status.setText(f"In die Warteschlange gestellt ({len(self.engine.pending())} wartend)")
