@@ -66,7 +66,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QColo
 
 APP_NAME = "Neo Explorer"
 APP_ID = "neoexplorer"
-VERSION = "1.3.22"
+VERSION = "1.3.23"
 
 LOCALE = QLocale(QLocale.German, QLocale.Germany)
 MIME_DB = QMimeDatabase()
@@ -396,6 +396,9 @@ DEFAULTS = {
     "copyVerify": False,        # nach dem Kopieren mit Prüfsumme kontrollieren
     "showPC": True,
     "showNetwork": True,
+    "showServers": True,        # Bereich „Server“ in der Navigation (Server-Manager)
+    "showUnmounted": True,      # Dieser PC: nicht eingehängte Partitionen zeigen (per Klick einhängen)
+    "servers": "[]",            # Server-Manager: Liste als JSON (Passwörter liegen in KWallet)
     "showTrash": True,
     "singleClick": False,
     "renameSelectExt": False,   # Umbenennen: Endung mit markieren (Windows: nein)
@@ -3088,9 +3091,69 @@ def drive_list():
         name = "System" if rp == "/" else "Persönliche Daten (/home)" if rp == "/home" else volume_name(st)
         icon = ("drive-harddisk-root|drive-harddisk" if rp == "/" else "folder-network|network-server" if net
                 else "drive-removable-media-usb|drive-removable-media|drive-harddisk" if removable else "drive-harddisk")
-        out.append(dict(name=name, root=rp, free=st.bytesAvailable(), total=st.bytesTotal(), icon=icon, net=net, fs=fs))
+        dev = bytes(st.device()).decode(errors="replace")
+        if dev.startswith("/dev/loop"):
+            icon = "media-optical|drive-optical|drive-removable-media"
+        out.append(dict(name=name, root=rp, free=st.bytesAvailable(), total=st.bytesTotal(), icon=icon, net=net, fs=fs,
+                        dev=dev, eject=removable or dev.startswith("/dev/loop")))
     out.sort(key=lambda d: (d["net"], d["root"] != "/", d["root"] != "/home", d["name"].lower()))
     return out
+
+
+MOUNTABLE_FS = {"ntfs", "ntfs3", "ext4", "ext3", "ext2", "btrfs", "exfat", "vfat", "xfs", "f2fs", "hfsplus", "iso9660", "udf"}
+SKIP_PARTS = ("efi", "microsoft reserved", "windows recovery", "bios boot", "swap", "linux reserved")
+
+
+def unmounted_partitions():
+    """Partitionen mit Dateisystem, die (noch) nicht eingehängt sind – z. B. die Spiele-Platte. Einhängen per udisksctl."""
+    try:
+        r = subprocess.run(["lsblk", "-J", "-b", "-o", "NAME,PATH,LABEL,FSTYPE,SIZE,MOUNTPOINTS,TYPE,HOTPLUG,PARTTYPENAME,MODEL"],
+                           capture_output=True, text=True, timeout=5)
+        data = json.loads(r.stdout or "{}")
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return []
+    out = []
+
+    def walk(devs, model=""):
+        for d in devs or []:
+            kids = d.get("children")
+            m = d.get("model") or model
+            if kids:
+                walk(kids, m)
+                continue
+            fs = (d.get("fstype") or "").lower()
+            if fs not in MOUNTABLE_FS or d.get("type") not in ("part", "disk", "loop", "rom"):
+                continue
+            if any(mp for mp in (d.get("mountpoints") or []) if mp):
+                continue
+            ptype = (d.get("parttypename") or "").lower()
+            if any(k in ptype for k in SKIP_PARTS) or int(d.get("size") or 0) < 256 * 1024 ** 2:
+                continue
+            label = d.get("label") or ""
+            size = int(d.get("size") or 0)
+            name = label or f"{human_size(size)}-Laufwerk ({d.get('name')})"
+            icon = ("drive-removable-media-usb|drive-removable-media" if d.get("hotplug")
+                    else "media-optical|drive-optical" if fs in ("iso9660", "udf") else "drive-harddisk")
+            out.append(dict(name=name, root="", dev=d.get("path"), free=0, total=size, icon=icon, net=False, fs=fs,
+                            unmounted=True, eject=False, model=(m or "").strip()))
+    walk(data.get("blockdevices"))
+    out.sort(key=lambda d: d["name"].lower())
+    return out
+
+
+def udisks_mountpoint(text):
+    """„Mounted /dev/sdb1 at /run/media/don/Games“ → Pfad (udisksctl läuft mit LC_ALL=C)."""
+    m = re.search(r"\bat (/.+?)\.?\s*$", (text or "").strip())
+    return m.group(1) if m else None
+
+
+def device_mountpoint(dev):
+    try:
+        r = subprocess.run(["lsblk", "-no", "MOUNTPOINTS", dev], capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    mps = [x for x in r.stdout.splitlines() if x.strip()]
+    return mps[0] if mps else None
 
 
 class Config:
@@ -4804,6 +4867,7 @@ SPACER_ROLE = Qt.UserRole + 10
 PIN_ROLE = Qt.UserRole + 1
 NET_ROLE = Qt.UserRole + 2
 OWN_NET_ROLE = Qt.UserRole + 3
+SERVER_ROLE = Qt.UserRole + 31
 ACTION_ROLE = Qt.UserRole + 4
 HEADER_ROLE = Qt.UserRole + 5
 TREE_ROLE = Qt.UserRole + 6     # Ordnerbaum in der Navigation (Start, Laufwerke und ihre Unterordner)
@@ -5650,7 +5714,10 @@ class DriveDelegate(QStyledItemDelegate):
             p.setBrush(col)
             p.drawRoundedRect(r, 6, 6)
         icon = (light_icon if self.win.lists_light else theme_icon)(*d["icon"].split("|"))
+        if d.get("unmounted"):
+            p.setOpacity(0.55)
         icon.paint(p, r.left() + 8, r.top() + (r.height() - 48) // 2, 48, 48)
+        p.setOpacity(1.0)
         x = r.left() + 68
         w = r.right() - x - 10
         p.setPen(QColor(c["text"]))
@@ -5658,6 +5725,15 @@ class DriveDelegate(QStyledItemDelegate):
         p.setFont(f)
         fm = p.fontMetrics()
         p.drawText(x, r.top() + 6, w, fm.height(), Qt.AlignLeft | Qt.AlignVCenter, fm.elidedText(d["name"], Qt.ElideRight, w))
+        if d.get("unmounted"):
+            p.setPen(QColor(c["textDim"]))
+            small = QFont(f)
+            small.setPointSizeF(max(7.0, f.pointSizeF() - 1))
+            p.setFont(small)
+            p.drawText(x, r.top() + 10 + fm.height(), w, fm.height() * 2, Qt.AlignLeft | Qt.TextWordWrap,
+                       f"Nicht eingehängt · {human_size(d['total'])} · {d['fs']}\nZum Einhängen öffnen")
+            p.restore()
+            return
         total, free = d["total"], d["free"]
         used = max(0, total - free)
         frac = used / total if total else 0
@@ -6686,13 +6762,19 @@ class DrivesPage(QWidget):
             lst.setGridSize(QSize(330, 76 + self.win.cfg["barHeight"]))
             lst.clear()
             items = [d for d in drives if d["net"] == (key == "net") and match(d["name"])]
+            if key == "local" and self.win.cfg["showUnmounted"]:
+                items += [d for d in unmounted_partitions() if match(d["name"])]
             for d in items:
                 it = QListWidgetItem(d["name"])
                 it.setData(DRIVE_ROLE, d)
                 used = d["total"] - d["free"]
                 pct = int(round(100 * used / d["total"])) if d["total"] else 0
-                it.setToolTip(f"{d['root']}  ({d['fs']})\nBelegt: {human_size(used)} ({pct} %)\nFrei: {human_size(d['free'])}\n"
-                              f"Gesamt: {human_size(d['total'])}")
+                if d.get("unmounted"):
+                    it.setToolTip(f"{d['dev']}  ({d['fs']}){'  ·  ' + d['model'] if d.get('model') else ''}\n"
+                                  f"Größe: {human_size(d['total'])}\nNicht eingehängt – öffnen hängt das Laufwerk ein")
+                else:
+                    it.setToolTip(f"{d['root']}  ({d['fs']})\nBelegt: {human_size(used)} ({pct} %)\nFrei: {human_size(d['free'])}\n"
+                                  f"Gesamt: {human_size(d['total'])}")
                 lst.addItem(it)
             head.setVisible(bool(items))
             lst.setVisible(bool(items))
@@ -6714,7 +6796,9 @@ class DrivesPage(QWidget):
 
     def _open(self, it, new_tab=False):
         d = it.data(DRIVE_ROLE)
-        if d:
+        if d and d.get("unmounted"):
+            self.win.mount_device(d["dev"], new_tab)
+        elif d:
             self.open_drive.emit(d["root"], new_tab)
 
     def _menu(self, lst, pos):
@@ -6735,9 +6819,19 @@ class DrivesPage(QWidget):
             m.exec(lst.viewport().mapToGlobal(pos))
             return
         m = QMenu(self)
+        if d.get("unmounted"):
+            m.addAction(theme_icon("media-mount", "drive-harddisk"), "Einhängen und öffnen", lambda: self._open(it))
+            m.addAction(theme_icon("tab-new"), "Einhängen, in neuem Tab öffnen", lambda: self._open(it, True))
+            m.addAction(theme_icon("media-mount", "drive-harddisk"), "Nur einhängen",
+                        lambda: self.win.mount_device(d["dev"], None))
+            m.exec(lst.viewport().mapToGlobal(pos))
+            return
         m.addAction(theme_icon("document-open"), "Öffnen", lambda: self._open(it))
         m.addAction(theme_icon("tab-new"), "In neuem Tab öffnen", lambda: self._open(it, True))
         m.addAction(theme_icon("utilities-terminal"), "Im Terminal öffnen", lambda: self.win.open_terminal(d["root"]))
+        if d.get("eject") and d.get("dev"):
+            m.addSeparator()
+            m.addAction(theme_icon("media-eject"), "Auswerfen", lambda: self.win.eject_device(d["dev"], d["root"]))
         m.addSeparator()
         m.addAction(theme_icon("document-properties"), "Eigenschaften", lambda: self.win.properties([d["root"]]))
         m.exec(lst.viewport().mapToGlobal(pos))
@@ -7061,12 +7155,14 @@ class OptionsDialog(QDialog):
         f.addRow("", check("showGallery", "Katalog (alle Bilder und Videos)"))
         f.addRow("", check("showPC", "Dieser PC"))
         f.addRow("", check("showNetwork", "Netzwerk"))
+        f.addRow("", check("showServers", "Server (aus dem Server-Manager)"))
         f.addRow("", check("showTrash", "Papierkorb (alle Laufwerke)"))
         tabs.addTab(w, "Seitenleiste")
 
         # ── Dieser PC ──
         w, f = page()
         f.addRow("", check("pcFolders", "Persönliche Ordner über den Laufwerken anzeigen"))
+        f.addRow("", check("showUnmounted", "Nicht eingehängte Partitionen zeigen (per Klick einhängen)"))
         f.addRow("Speicherbalken – Höhe:", slider("barHeight", 4, 20))
         f.addRow("Eckenradius:", slider("barRadius", 0, 10))
         f.addRow("Farbe:", combo("barColor", [("silver", "Silber (Neo11)"), ("accent", "Akzentfarbe"),
@@ -7652,6 +7748,379 @@ class LoginDialog(QDialog):
         (self.password if self.user.text() else self.user).setFocus()
 
 
+# ── Server-Manager (wie bei FileZilla) ────────────────────────────────────────
+
+SERVER_PROTOS = [("sftp", "SFTP – SSH-Dateiübertragung", 22), ("ftp", "FTP", 21), ("ftps", "FTPS (FTP über TLS)", 990),
+                 ("webdav", "WebDAV", 80), ("webdavs", "WebDAV über HTTPS", 443), ("smb", "SMB / Windows-Freigabe", 445)]
+DEFAULT_PORTS = {k: port for k, _l, port in SERVER_PROTOS}
+
+
+def server_url(srv):
+    proto = srv.get("proto") or "sftp"
+    host = (srv.get("host") or "").strip()
+    u = QUrl()
+    u.setScheme(proto)
+    u.setHost(host)
+    if srv.get("user") and srv.get("auth", "password") != "anon":
+        u.setUserName(srv["user"])
+    port = int(srv.get("port") or 0)
+    if port and port != DEFAULT_PORTS.get(proto):
+        u.setPort(port)
+    path = (srv.get("path") or "").strip()
+    u.setPath("/" + path.lstrip("/") if path else "/")
+    return u.toString(QUrl.FullyEncoded)
+
+
+def disk_of(dev):
+    """/dev/sdb1 → /dev/sdb, /dev/nvme0n1p2 → /dev/nvme0n1 (über lsblk)."""
+    try:
+        r = subprocess.run(["lsblk", "-no", "PKNAME", dev], capture_output=True, text=True, timeout=5)
+        name = r.stdout.strip().splitlines()[0] if r.stdout.strip() else ""
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return f"/dev/{name}" if name else None
+
+
+def is_hotplug(dev):
+    try:
+        r = subprocess.run(["lsblk", "-dno", "HOTPLUG", dev], capture_output=True, text=True, timeout=5)
+        return r.stdout.strip() == "1"
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def _fz_remote_dir(text):
+    """FileZilla-Startordner „1 0 4 home 3 don“ → /home/don (Längenangabe vor jedem Teil)."""
+    text = (text or "").strip()
+    if not text:
+        return ""
+    parts = text.split(" ", 2)
+    if len(parts) < 3:
+        return ""
+    rest, segs = parts[2], []
+    while rest:
+        n, _sp, rest = rest.partition(" ")
+        try:
+            k = int(n)
+        except ValueError:
+            break
+        segs.append(rest[:k])
+        rest = rest[k + 1:]
+    return "/" + "/".join(segs) if segs else ""
+
+
+def filezilla_sites(path=None):
+    """Server aus FileZillas Servermanager (~/.config/filezilla/sitemanager.xml) – Passwörter sind dort base64."""
+    import xml.etree.ElementTree as ET
+    f = Path(path) if path else Path.home() / ".config/filezilla/sitemanager.xml"
+    root = ET.parse(f).getroot()
+    protos = {"0": "ftp", "1": "sftp", "3": "ftps", "4": "ftps", "6": "ftp"}
+    out = []
+
+    def walk(node, group):
+        for ch in node:
+            if ch.tag == "Folder":
+                walk(ch, ((group + " / ") if group else "") + (ch.text or "").strip())
+            elif ch.tag == "Server":
+                pw = ch.find("Pass")
+                password = ""
+                if pw is not None and pw.text:
+                    password = (base64.b64decode(pw.text).decode(errors="replace")
+                                if pw.get("encoding") == "base64" else pw.text)
+                logon = ch.findtext("Logontype") or "1"
+                srv = dict(id=hashlib.md5(os.urandom(8)).hexdigest()[:10],
+                           name=(ch.findtext("Name") or ch.findtext("Host") or "Server").strip(), group=group,
+                           proto=protos.get(ch.findtext("Protocol") or "0", "ftp"), host=(ch.findtext("Host") or "").strip(),
+                           port=int(ch.findtext("Port") or 0), user=(ch.findtext("User") or "").strip(),
+                           path=_fz_remote_dir(ch.findtext("RemoteDir")),
+                           auth="anon" if logon == "0" else "key" if logon == "5" else "password",
+                           keyfile=(ch.findtext("Keyfile") or "").strip(), sidebar=True, autoconnect=False)
+                out.append((srv, password))
+    servers = root.find("Servers")
+    walk(servers if servers is not None else root, "")
+    return out
+
+
+class ServerManager(QDialog):
+    """Server anlegen, in Gruppen ordnen und per Klick verbinden – SFTP, FTP, FTPS, WebDAV, SMB über kio-fuse."""
+
+    def __init__(self, win, select=None):
+        super().__init__(win)
+        self.win = win
+        self.setWindowTitle("Server-Manager")
+        self.resize(860, 600)
+        self.items = win.servers()
+        self.cur = None
+        self.pw_new = {}
+        root = QHBoxLayout()
+        left = QVBoxLayout()
+        self.tree = QTreeWidget()
+        self.tree.setHeaderHidden(True)
+        self.tree.currentItemChanged.connect(lambda *_: self._pick())
+        self.tree.itemDoubleClicked.connect(lambda it, _c: self._connect() if it.data(0, Qt.UserRole) else None)
+        left.addWidget(self.tree, 1)
+        grid = QGridLayout()
+        for k, (label, slot) in enumerate((("Neuer Server", self._new), ("Duplizieren", self._dup),
+                                           ("Löschen", self._delete), ("Aus FileZilla importieren …", self._import_fz))):
+            b = QPushButton(label)
+            b.clicked.connect(slot)
+            grid.addWidget(b, k // 2, k % 2)
+        left.addLayout(grid)
+        root.addLayout(left, 2)
+        form = QFormLayout()
+        form.setVerticalSpacing(8)
+        self.f_name = QLineEdit()
+        self.f_group = QComboBox()
+        self.f_group.setEditable(True)
+        self.f_proto = QComboBox()
+        for k, label, _port in SERVER_PROTOS:
+            self.f_proto.addItem(label, k)
+        self.f_host = QLineEdit()
+        self.f_host.setPlaceholderText("z. B. 192.168.178.20 oder ftp.beispiel.de")
+        self.f_port = QSpinBox()
+        self.f_port.setRange(0, 65535)
+        self.f_port.setSpecialValueText("Standard")
+        self.f_auth = QComboBox()
+        for k, label in (("password", "Benutzer und Passwort"), ("key", "SSH-Schlüssel (ssh-agent / ~/.ssh/config)"),
+                         ("anon", "Anonym")):
+            self.f_auth.addItem(label, k)
+        self.f_user = QLineEdit()
+        self.f_pw = QLineEdit()
+        self.f_pw.setEchoMode(QLineEdit.Password)
+        self.f_pw.setPlaceholderText("unverändert" if KWALLET else "KWallet nicht gefunden – wird beim Verbinden abgefragt")
+        self.f_key = QLineEdit()
+        self.f_key.setPlaceholderText("~/.ssh/id_ed25519 (nur zur Erinnerung – Anmeldung über ssh-agent)")
+        self.f_path = QLineEdit()
+        self.f_path.setPlaceholderText("/ (Startordner auf dem Server)")
+        self.f_side = QCheckBox("In der Navigation unter „Server“ zeigen")
+        self.f_auto = QCheckBox("Beim Start von Neo Explorer verbinden")
+        form.addRow("Name:", self.f_name)
+        form.addRow("Gruppe:", self.f_group)
+        form.addRow("Protokoll:", self.f_proto)
+        form.addRow("Server:", self.f_host)
+        form.addRow("Port:", self.f_port)
+        form.addRow("Anmeldung:", self.f_auth)
+        form.addRow("Benutzer:", self.f_user)
+        form.addRow("Passwort:", self.f_pw)
+        form.addRow("Schlüssel:", self.f_key)
+        form.addRow("Startordner:", self.f_path)
+        form.addRow("", self.f_side)
+        form.addRow("", self.f_auto)
+        self.f_url = QLabel()
+        self.f_url.setObjectName("dim")
+        self.f_url.setWordWrap(True)
+        self.f_url.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        form.addRow("Adresse:", self.f_url)
+        hint = QLabel("Passwörter liegen in KWallet, nicht in den Einstellungen. Verbunden wird über kio-fuse – "
+                      "danach gehen Vor/Zurück, Tabs, Vorschau und Ziehen wie in lokalen Ordnern.")
+        hint.setObjectName("dim")
+        hint.setWordWrap(True)
+        form.addRow("", hint)
+        right = QVBoxLayout()
+        right.addLayout(form)
+        right.addStretch(1)
+        btns = QHBoxLayout()
+        btns.addStretch(1)
+        for label, slot in (("Verbinden", self._connect), ("In neuem Tab", lambda: self._connect(True)),
+                            ("Schließen", self.accept)):
+            b = QPushButton(label)
+            b.clicked.connect(slot)
+            btns.addWidget(b)
+        right.addLayout(btns)
+        self.form_box = QWidget()
+        self.form_box.setLayout(right)
+        root.addWidget(self.form_box, 3)
+        outer = QVBoxLayout(self)
+        outer.addLayout(root)
+        for w in (self.f_name, self.f_host, self.f_user, self.f_path, self.f_key):
+            w.textEdited.connect(lambda *_: self._store())
+        self.f_pw.textEdited.connect(lambda *_: self._store())
+        self.f_group.currentTextChanged.connect(lambda *_: self._store(regroup=False))
+        self.f_group.lineEdit().editingFinished.connect(lambda: self._fill(self.cur))
+        self.f_proto.currentIndexChanged.connect(lambda *_: self._store())
+        self.f_port.valueChanged.connect(lambda *_: self._store())
+        self.f_auth.currentIndexChanged.connect(lambda *_: self._store())
+        self.f_side.toggled.connect(lambda *_: self._store())
+        self.f_auto.toggled.connect(lambda *_: self._store())
+        self._fill(select)
+        neo_frame(self, win)
+
+    # Liste
+    def _fill(self, select=None):
+        self._loading = True
+        self.tree.clear()
+        groups = {}
+        target = None
+        for srv in sorted(self.items, key=lambda x: ((x.get("group") or "").lower(), (x.get("name") or "").lower())):
+            g = (srv.get("group") or "").strip()
+            parent = self.tree
+            if g:
+                parent = groups.get(g)
+                if parent is None:
+                    parent = groups[g] = QTreeWidgetItem(self.tree, [g])
+                    parent.setIcon(0, theme_icon("folder"))
+                    parent.setFlags(Qt.ItemIsEnabled)
+                    parent.setExpanded(True)
+            it = QTreeWidgetItem(parent, [srv.get("name") or srv.get("host") or "Server"])
+            it.setIcon(0, theme_icon("network-server", "folder-network"))
+            it.setData(0, Qt.UserRole, srv["id"])
+            it.setToolTip(0, hide_password(server_url(srv)))
+            if srv["id"] == select:
+                target = it
+        self.f_group.blockSignals(True)
+        self.f_group.clear()
+        self.f_group.addItem("")
+        for g in sorted(groups):
+            self.f_group.addItem(g)
+        self.f_group.blockSignals(False)
+        self.tree.expandAll()
+        self._loading = False
+        if target is None:
+            target = next((self.tree.topLevelItem(i) for i in range(self.tree.topLevelItemCount())
+                           if self.tree.topLevelItem(i).data(0, Qt.UserRole)), None)
+            if target is None and self.tree.topLevelItemCount():
+                g = self.tree.topLevelItem(0)
+                target = g.child(0) if g.childCount() else None
+        if target is not None:
+            self.tree.setCurrentItem(target)
+        self._pick()
+
+    def _srv(self):
+        it = self.tree.currentItem()
+        sid = it.data(0, Qt.UserRole) if it is not None else None
+        return next((x for x in self.items if x["id"] == sid), None)
+
+    def _pick(self):
+        if getattr(self, "_loading", False):
+            return
+        srv = self.cur = self._srv()
+        self.form_box.setEnabled(srv is not None)
+        self._loading = True
+        srv = srv or {}
+        self.f_name.setText(srv.get("name", ""))
+        self.f_group.setCurrentText(srv.get("group", ""))
+        self.f_proto.setCurrentIndex(max(0, self.f_proto.findData(srv.get("proto", "sftp"))))
+        self.f_host.setText(srv.get("host", ""))
+        self.f_port.setValue(int(srv.get("port") or 0))
+        self.f_auth.setCurrentIndex(max(0, self.f_auth.findData(srv.get("auth", "password"))))
+        self.f_user.setText(srv.get("user", ""))
+        self.f_pw.setText(self.pw_new.get(srv.get("id"), ""))
+        self.f_key.setText(srv.get("keyfile", ""))
+        self.f_path.setText(srv.get("path", ""))
+        self.f_side.setChecked(srv.get("sidebar", True))
+        self.f_auto.setChecked(srv.get("autoconnect", False))
+        self._loading = False
+        self._update_form()
+
+    def _update_form(self):
+        auth = self.f_auth.currentData()
+        self.f_user.setEnabled(auth != "anon")
+        self.f_pw.setEnabled(auth == "password")
+        self.f_key.setEnabled(auth == "key")
+        self.f_url.setText(hide_password(server_url(self.cur)) if self.cur else "")
+
+    def _store(self, regroup=False):
+        if getattr(self, "_loading", False) or self.cur is None:
+            return
+        srv = self.cur
+        srv.update(name=self.f_name.text().strip(), group=self.f_group.currentText().strip(),
+                   proto=self.f_proto.currentData(), host=self.f_host.text().strip(), port=self.f_port.value(),
+                   auth=self.f_auth.currentData(), user=self.f_user.text().strip(), keyfile=self.f_key.text().strip(),
+                   path=self.f_path.text().strip(), sidebar=self.f_side.isChecked(), autoconnect=self.f_auto.isChecked())
+        if self.f_pw.text():
+            self.pw_new[srv["id"]] = self.f_pw.text()
+        it = self.tree.currentItem()
+        if it is not None:
+            it.setText(0, srv["name"] or srv["host"] or "Server")
+        self._update_form()
+        self._save()
+
+    def _save(self):
+        self.win.cfg["servers"] = json.dumps(self.items, ensure_ascii=False)
+
+    def _flush_passwords(self):
+        for sid, pw in list(self.pw_new.items()):
+            srv = next((x for x in self.items if x["id"] == sid), None)
+            if srv and srv.get("user"):
+                wallet_write(server_url(srv), srv["user"], pw)
+        self.pw_new.clear()
+
+    # Knöpfe
+    def _new(self, base=None):
+        srv = dict(base or {}, id=hashlib.md5(os.urandom(8)).hexdigest()[:10])
+        if not base:
+            srv.update(name="Neuer Server", group=(self.cur or {}).get("group", ""), proto="sftp", host="", port=0,
+                       auth="password", user="", path="", keyfile="", sidebar=True, autoconnect=False)
+        else:
+            srv["name"] = (base.get("name") or "Server") + " (Kopie)"
+        self.items.append(srv)
+        self._save()
+        self._fill(srv["id"])
+        self.f_name.setFocus()
+        self.f_name.selectAll()
+
+    def _dup(self):
+        if self.cur:
+            self._new(dict(self.cur))
+
+    def _delete(self):
+        srv = self.cur
+        if not srv or QMessageBox.question(self, "Server löschen", f"„{srv.get('name')}“ aus dem Server-Manager löschen?") != QMessageBox.Yes:
+            return
+        self.items = [x for x in self.items if x["id"] != srv["id"]]
+        self.pw_new.pop(srv["id"], None)
+        self._save()
+        self._fill()
+
+    def _import_fz(self):
+        f = Path.home() / ".config/filezilla/sitemanager.xml"
+        if not f.exists():
+            from PySide6.QtWidgets import QFileDialog
+            name, _ = QFileDialog.getOpenFileName(self, "sitemanager.xml von FileZilla", str(Path.home()), "FileZilla (*.xml)")
+            if not name:
+                return
+            f = Path(name)
+        try:
+            sites = filezilla_sites(f)
+        except (OSError, ValueError, Exception) as e:  # noqa: BLE001
+            QMessageBox.warning(self, "Import", f"Die Datei ließ sich nicht lesen:\n{e}")
+            return
+        have = {(x.get("proto"), x.get("host"), x.get("user"), x.get("port")) for x in self.items}
+        new = [(srv, pw) for srv, pw in sites if (srv["proto"], srv["host"], srv["user"], srv["port"]) not in have]
+        if not new:
+            QMessageBox.information(self, "Import", "Alle Server aus FileZilla sind schon vorhanden.")
+            return
+        pw_count = 0
+        for srv, pw in new:
+            self.items.append(srv)
+            if pw and srv["user"] and wallet_write(server_url(srv), srv["user"], pw):
+                pw_count += 1
+        self._save()
+        self._fill(new[0][0]["id"])
+        msg = f"{len(new)} Server aus FileZilla übernommen."
+        if pw_count:
+            msg += f"\n{pw_count} Passwörter liegen jetzt in KWallet."
+        if any(s["proto"] == "ftps" for s, _p in new):
+            msg += "\n\nHinweis: FTPS klappt nur, wenn KDE es unterstützt – sonst Protokoll auf SFTP oder FTP stellen."
+        QMessageBox.information(self, "Import", msg)
+
+    def _connect(self, new_tab=False):
+        srv = self.cur
+        if not srv or not srv.get("host"):
+            return
+        self._flush_passwords()
+        self.accept()
+        self.win.connect_server(srv, new_tab)
+
+    def accept(self):
+        self._flush_passwords()
+        self._save()
+        super().accept()
+
+    def reject(self):
+        self.accept()
+
+
 class NetDialog(QDialog):
     def __init__(self, parent, name="", url=""):
         super().__init__(parent)
@@ -8093,6 +8562,7 @@ class Explorer(QMainWindow):
         self.tabbar.setCurrentIndex(min(max(idx, 0), self.tabbar.count() - 1))
         self.tabbar.blockSignals(False)
         self.load_tab(self.tabbar.currentIndex())
+        QTimer.singleShot(3000, self.autoconnect_servers)
 
     def start_location(self):
         """Ort beim Start (Optionen ▸ Verhalten ▸ „Beim Start“)."""
@@ -8418,6 +8888,7 @@ class Explorer(QMainWindow):
         self._act(more, "edit-select-invert|edit-select", "Auswahl umkehren", self.invert_selection)
         more.addSeparator()
         self._act(more, "folder-network|network-server", "Netzwerkadresse hinzufügen …", self.add_network_place)
+        self._act(more, "network-server|folder-network", "Server-Manager …", self.show_servers)
         self._act(more, "utilities-terminal", "Im Terminal öffnen", self.open_terminal)
         more.addSeparator()
         self._act(more, "document-properties", "Eigenschaften", self.properties, shortcut="Alt+Return")
@@ -8737,6 +9208,30 @@ class Explorer(QMainWindow):
             add = self._sidebar_item(netroot, "Netzwerkadresse hinzufügen", None, "list-add", "smb://, sftp://, ftp:// …")
             add.setData(0, ACTION_ROLE, "add-net")
             add.setForeground(0, QColor(getattr(self, "pane_colors", DARK)["textDim"]))
+        servers = [x for x in self.servers() if x.get("sidebar", True) and x.get("host")]
+        if cfg["showServers"] and servers:
+            self._sidebar_spacer()
+            sroot = self._sidebar_header("Server", "network-server|folder-network")
+            groups = {}
+            for srv in sorted(servers, key=lambda x: ((x.get("group") or "").lower(), (x.get("name") or "").lower())):
+                parent = sroot
+                g = (srv.get("group") or "").strip()
+                if g:
+                    parent = groups.get(g)
+                    if parent is None:
+                        parent = groups[g] = self._sidebar_item(sroot, g, None, "folder", g)
+                        parent.setData(0, ACTION_ROLE, "group")
+                url = server_url(srv)
+                it = self._sidebar_item(parent, srv.get("name") or srv["host"], None, "network-server|folder-network",
+                                        hide_password(url))
+                it.setData(0, NET_ROLE, url)
+                it.setData(0, SERVER_ROLE, srv["id"])
+                self._net_dummy(it)
+            for g in groups.values():
+                g.setExpanded(True)
+            mg = self._sidebar_item(sroot, "Server-Manager …", None, "configure|settings-configure", "Server anlegen und bearbeiten")
+            mg.setData(0, ACTION_ROLE, "servers")
+            mg.setForeground(0, QColor(getattr(self, "pane_colors", DARK)["textDim"]))
         if cfg["showTrash"]:
             self._sidebar_spacer()
             self._trash_item = self._sidebar_item(sb, "Papierkorb", TRASH, "user-trash" if trash_is_empty()
@@ -8768,6 +9263,17 @@ class Explorer(QMainWindow):
         if item.data(0, ACTION_ROLE) == "add-net":
             self.add_network_place()
             return
+        if item.data(0, ACTION_ROLE) == "servers":
+            self.show_servers()
+            return
+        if item.data(0, ACTION_ROLE) == "group":
+            item.setExpanded(not item.isExpanded())
+            return
+        sid = item.data(0, SERVER_ROLE)
+        srv = next((x for x in self.servers() if x["id"] == sid), None) if sid else None
+        if srv:
+            self.connect_server(srv)
+            return
         url = item.data(0, NET_ROLE)
         if url:
             self.connect_network(url)
@@ -8786,6 +9292,15 @@ class Explorer(QMainWindow):
         m = QMenu(self)
         url = item.data(0, NET_ROLE)
         path = item.data(0, Qt.UserRole)
+        sid = item.data(0, SERVER_ROLE)
+        srv = next((x for x in self.servers() if x["id"] == sid), None) if sid else None
+        if srv:
+            m.addAction(theme_icon("document-open"), "Verbinden", lambda: self.connect_server(srv))
+            m.addAction(theme_icon("tab-new"), "In neuem Tab öffnen", lambda: self.connect_server(srv, True))
+            m.addSeparator()
+            m.addAction(theme_icon("document-edit", "configure"), "Bearbeiten …", lambda: self.show_servers(sid))
+            m.exec(self.sidebar.viewport().mapToGlobal(pos))
+            return
         if url:
             m.addAction(theme_icon("document-open"), "Verbinden", lambda: self.connect_network(url))
             m.addAction(theme_icon("tab-new"), "In neuem Tab öffnen", lambda: self.connect_network(url, new_tab=True))
@@ -8796,6 +9311,10 @@ class Explorer(QMainWindow):
             m.addAction(theme_icon("document-open"), "Öffnen", lambda: self.navigate(path))
             m.addAction(theme_icon("tab-new"), "In neuem Tab öffnen", lambda: self.add_tab(path))
             m.addAction(theme_icon("window-new"), "In neuem Fenster öffnen", lambda: self.new_window(path))
+            if path.startswith(("/run/media/", "/media/")) and os.path.ismount(path):
+                dev = bytes(QStorageInfo(path).device()).decode(errors="replace")
+                if dev.startswith("/dev/"):
+                    m.addAction(theme_icon("media-eject"), "Auswerfen", lambda d=dev, p=path: self.eject_device(d, p))
             if item.data(0, PIN_ROLE):
                 m.addAction(theme_icon("window-unpin"), "Vom Schnellzugriff lösen", lambda: self.unpin(path))
             if path in (TRASH_FILES, TRASH):
@@ -9707,6 +10226,118 @@ class Explorer(QMainWindow):
         self.update_status()
         QMessageBox.warning(self, APP_NAME, f"Verbindung zu „{hide_password(url)}“ fehlgeschlagen.\n\n"
                                             f"{hide_password((error or '').replace(url_with_login(url, *login[:2]) if login else url, url))}")
+
+    # ── Laufwerke einhängen / auswerfen (udisksctl, ohne Root – ggf. fragt Polkit) ──
+    def _udisks(self, args, done, busy):
+        if not shutil.which("udisksctl"):
+            QMessageBox.warning(self, APP_NAME, "udisksctl wurde nicht gefunden (Paket udisks2).")
+            return
+        self.status.setText(busy)
+        QApplication.setOverrideCursor(Qt.BusyCursor)
+        job = Runner(["env", "LC_ALL=C", "udisksctl", *args], self, 120)   # englische Meldungen → sicher auswertbar
+        self.mounts.append(job)
+
+        def fin(rc, out, err, job=job):
+            QApplication.restoreOverrideCursor()
+            if job in self.mounts:
+                self.mounts.remove(job)
+            done(rc, out, err)
+        job.done.connect(fin)
+        job.start()
+
+    def mount_device(self, dev, new_tab=False):
+        """Partition einhängen; new_tab None = nur einhängen, sonst öffnen (im Tab oder hier)."""
+        def done(rc, out, err):
+            path = udisks_mountpoint(out)
+            if not path and (rc == 0 or "alreadymounted" in (err or "").lower().replace(" ", "")):
+                path = device_mountpoint(dev)
+            if rc != 0 and not path:
+                self.update_status()
+                QMessageBox.warning(self, APP_NAME, f"„{dev}“ ließ sich nicht einhängen.\n\n{(err or out).strip()}")
+                return
+            self.status.setText(f"Eingehängt: {path or dev}")
+            self.refresh_drives()
+            if path and new_tab is not None and os.path.isdir(path):
+                (self.add_tab if new_tab else self.navigate)(path)
+        self._udisks(["mount", "-b", dev], done, f"{dev} wird eingehängt …")
+
+    def eject_device(self, dev, root=""):
+        """Aushängen; USB-Geräte danach ausschalten, Abbilder (loop) wieder lösen."""
+        if self.current and root and (self.current == root or self.current.startswith(root.rstrip("/") + "/")):
+            self.navigate(THIS_PC)
+
+        def unmounted(rc, out, err):
+            if rc != 0:
+                self.update_status()
+                QMessageBox.warning(self, APP_NAME, f"Auswerfen nicht möglich – wird das Laufwerk noch benutzt?\n\n"
+                                                    f"{(err or out).strip()}")
+                return
+            if dev.startswith("/dev/loop"):
+                self._udisks(["loop-delete", "-b", dev], lambda *_: self._ejected(dev), "Abbild wird gelöst …")
+                return
+            parent = disk_of(dev)
+            if parent and is_hotplug(parent):
+                self._udisks(["power-off", "-b", parent], lambda *_: self._ejected(dev), "Gerät wird ausgeschaltet …")
+                return
+            self._ejected(dev)
+        self._udisks(["unmount", "-b", dev], unmounted, f"{dev} wird ausgehängt …")
+
+    def _ejected(self, dev):
+        self.status.setText(f"{dev} kann jetzt entfernt werden")
+        self.refresh_drives()
+
+    def mount_image(self, path):
+        """ISO/IMG als Laufwerk bereitstellen (udisksctl loop-setup), danach öffnen."""
+        def setup(rc, out, err):
+            m = re.search(r"(/dev/loop\d+)", out or "")
+            if rc != 0 or not m:
+                self.update_status()
+                QMessageBox.warning(self, APP_NAME, f"Abbild konnte nicht bereitgestellt werden.\n\n{(err or out).strip()}")
+                return
+            loop = m.group(1)
+            # udisks hängt manche Abbilder selbst ein – kurz warten, dann einhängen (oder vorhandenen Ort nehmen)
+            QTimer.singleShot(700, lambda: self.mount_device(loop, True))
+        self._udisks(["loop-setup", "-r", "-f", path], setup, f"„{os.path.basename(path)}“ wird bereitgestellt …")
+
+    def refresh_drives(self):
+        QTimer.singleShot(300, lambda: (self.fill_sidebar(), self.drives.fill() if self.current == THIS_PC else None))
+
+    # ── Server (wie FileZilla-Servermanager) ──
+    def servers(self):
+        try:
+            data = json.loads(self.cfg["servers"] or "[]")
+            return [x for x in data if isinstance(x, dict)]
+        except ValueError:
+            return []
+
+    def connect_server(self, srv, new_tab=False):
+        url = server_url(srv)
+        if srv.get("user") and srv.get("auth", "password") == "password":
+            saved = wallet_read(url)
+            if saved:
+                self.connect_network(url, new_tab, 1, (saved[0], saved[1], False))
+                return
+        self.connect_network(url, new_tab)
+
+    def show_servers(self, select=None):
+        dlg = ServerManager(self, select)
+        dlg.exec()
+        self.fill_sidebar()
+
+    def autoconnect_servers(self):
+        """Server mit „Beim Start verbinden“ still im Hintergrund einhängen (einmal je Programmstart)."""
+        app = QApplication.instance()
+        if getattr(app, "_servers_connected", False):
+            return
+        app._servers_connected = True
+        for srv in self.servers():
+            if srv.get("autoconnect"):
+                url = server_url(srv)
+                saved = wallet_read(url) if srv.get("user") else None
+                job = NetMount(url_with_login(url, *saved) if saved else url, self)
+                job.finished.connect(lambda j=job: self.mounts.remove(j) if j in self.mounts else None)
+                self.mounts.append(job)
+                job.start()
 
     def add_network_place(self):
         dlg = NetDialog(self)
@@ -10929,6 +11560,9 @@ class Explorer(QMainWindow):
         self._run_task(lambda: create_archive(paths, target, fmt), f"„{os.path.basename(target)}“ wird erstellt …", target)
 
     def archive_menu(self, menu, sel):
+        if len(sel) == 1 and sel[0].lower().endswith((".iso", ".img")) and shutil.which("udisksctl"):
+            menu.addAction(theme_icon("media-mount", "media-optical"), "Bereitstellen (als Laufwerk einhängen)",
+                           lambda p=sel[0]: self.mount_image(p))
         if sel and all(is_archive(p) for p in sel):
             menu.addAction(theme_icon("archive-extract", "extract-archive"), "Alles extrahieren …",
                            lambda: self.extract_here(sel, True))
