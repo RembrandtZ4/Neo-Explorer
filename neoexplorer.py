@@ -45,6 +45,7 @@ import math
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import time
@@ -52,7 +53,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 from PySide6.QtCore import (QByteArray, QDate, QDateTime, QFileSystemWatcher, QPoint, QPointF, QRect, QRectF, QCollator, QDir, QEvent, QFileInfo, QItemSelection, QItemSelectionModel, QLocale, QMimeData,
-                            QMimeDatabase, QModelIndex, QPersistentModelIndex, QObject, QRunnable, QSettings, QSize, QSortFilterProxyModel,
+                            QMimeDatabase, QModelIndex, QPersistentModelIndex, QObject, QRunnable, QSettings, QSize, QSortFilterProxyModel, QTime, QTimeZone,
                             QStandardPaths, QStorageInfo, Qt, QThread, QThreadPool, QTimer, QUrl, Signal)
 from PySide6.QtGui import (QAbstractFileIconProvider, QColor, QDesktopServices, QGuiApplication, QIcon, QImage,
                            QCursor, QDrag, QWindow, QFont, QFontMetrics, QMouseEvent, QImageReader, QKeySequence, QPainter, QPalette, QPen, QPixmap, QShortcut,
@@ -66,7 +67,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QColo
 
 APP_NAME = "Neo Explorer"
 APP_ID = "neoexplorer"
-VERSION = "1.3.23"
+VERSION = "1.3.24"
 
 LOCALE = QLocale(QLocale.German, QLocale.Germany)
 MIME_DB = QMimeDatabase()
@@ -75,7 +76,10 @@ THIS_PC = "computer:///"
 RECENT = "recent:///"
 GALLERY = "gallery:///"
 TRASH = "trash:///"
-VIRTUAL = (RECENT, GALLERY, TRASH)
+START = "start:///"
+VIRTUAL = (RECENT, GALLERY, TRASH, START)
+DOC_SUFFIXES = {"pdf", "doc", "docx", "odt", "rtf", "txt", "md", "xls", "xlsx", "ods", "csv", "ppt", "pptx", "odp", "epub", "tex"}
+AUDIO_SUFFIXES = {"mp3", "flac", "ogg", "opus", "m4a", "aac", "wav", "wma", "alac", "aiff", "ape", "mka"}
 TRASH_FILES = os.path.join(QStandardPaths.writableLocation(QStandardPaths.GenericDataLocation), "Trash", "files")
 
 IMAGE_SUFFIXES = {bytes(f).decode().lower() for f in QImageReader.supportedImageFormats()} - {"pdf", "svg", "svgz"}
@@ -359,7 +363,7 @@ def add_play_badge(img):
     p.end()
     return img
 NET_FS = {"cifs", "smb3", "smbfs", "nfs", "nfs4", "fuse.sshfs", "fuse.kio-fuse", "fuse.rclone", "davfs", "fuse.davfs2"}
-NET_SCHEMES = ("smb", "sftp", "ftp", "ftps", "fish", "webdav", "webdavs", "nfs", "afc")
+NET_SCHEMES = ("smb", "sftp", "ftp", "ftps", "fish", "webdav", "webdavs", "nfs", "afc", "admin")
 KIOFUSE_RE = re.compile(r"^(/run/user/\d+/kio-fuse-[^/]+/)([^/]+)/(.*)$")
 
 # ── Einstellungen ─────────────────────────────────────────────────────────────
@@ -396,7 +400,11 @@ DEFAULTS = {
     "copyVerify": False,        # nach dem Kopieren mit Prüfsumme kontrollieren
     "showPC": True,
     "showNetwork": True,
-    "showServers": True,        # Bereich „Server“ in der Navigation (Server-Manager)
+    "showServers": True,
+    "startPage": True,          # Startseite wie Windows 11 (Angeheftet, Favoriten, Zuletzt verwendet)
+    "favorites": [],            # Dateien/Ordner mit Stern (Startseite)
+    "savedSearches": "[]",      # gespeicherte Suchen (JSON)
+    "ownProperties": True,      # eigenes Eigenschaften-Fenster statt KDE-Dialog        # Bereich „Server“ in der Navigation (Server-Manager)
     "showUnmounted": True,      # Dieser PC: nicht eingehängte Partitionen zeigen (per Klick einhängen)
     "servers": "[]",            # Server-Manager: Liste als JSON (Passwörter liegen in KWallet)
     "showTrash": True,
@@ -3041,6 +3049,8 @@ def volume_name(st):
 def title_for(path):
     if path == THIS_PC:
         return "Dieser PC"
+    if path == START:
+        return "Start"
     if path == RECENT:
         return "Zuletzt verwendet"
     if path == GALLERY:
@@ -3467,7 +3477,10 @@ class MetaJob(QRunnable):
                 val = (sz.width(), sz.height()) if sz.isValid() else ()
         except Exception:  # noqa: BLE001
             val = None
-        self.signals.ready.emit(self.path, self.kind, val if val is not None else {})
+        try:
+            self.signals.ready.emit(self.path, self.kind, val if val is not None else {})
+        except RuntimeError:
+            pass                                  # Fenster wurde inzwischen geschlossen
 
 
 class MetaCache(QObject):
@@ -4757,6 +4770,8 @@ class Breadcrumb(QWidget):
             return [("Dieser PC", THIS_PC)], "computer"
         if path == RECENT:
             return [("Zuletzt verwendet", RECENT)], "document-open-recent"
+        if path == START:
+            return [("Start", START)], "user-home"
         if path == GALLERY:
             return [("Katalog", GALLERY)], "folder-pictures"
         if path == TRASH:
@@ -4868,6 +4883,7 @@ PIN_ROLE = Qt.UserRole + 1
 NET_ROLE = Qt.UserRole + 2
 OWN_NET_ROLE = Qt.UserRole + 3
 SERVER_ROLE = Qt.UserRole + 31
+SEARCH_ROLE = Qt.UserRole + 32
 ACTION_ROLE = Qt.UserRole + 4
 HEADER_ROLE = Qt.UserRole + 5
 TREE_ROLE = Qt.UserRole + 6     # Ordnerbaum in der Navigation (Start, Laufwerke und ihre Unterordner)
@@ -5848,9 +5864,9 @@ class WalkJob(QThread):
     found = Signal(list)
     done = Signal(int)
 
-    def __init__(self, roots, match, hidden=False, limit=5000, parent=None):
+    def __init__(self, roots, match, hidden=False, limit=5000, parent=None, test=None):
         super().__init__(parent)
-        self.roots, self.match, self.hidden, self.limit = roots, match, hidden, limit
+        self.roots, self.match, self.hidden, self.limit, self.test = roots, match, hidden, limit, test
         self.stop = False
 
     def run(self):
@@ -5862,9 +5878,13 @@ class WalkJob(QThread):
                 if not self.hidden:
                     dirs[:] = [d for d in dirs if not d.startswith(".")]
                     files = [f for f in files if not f.startswith(".")]
-                for name in dirs + files:
+                nd = len(dirs)
+                for k, name in enumerate(dirs + files):
                     if self.match(name):
-                        batch.append(os.path.join(folder, name))
+                        full = os.path.join(folder, name)
+                        if self.test is not None and not self.test(full, k < nd):
+                            continue
+                        batch.append(full)
                         n += 1
                         if n >= self.limit:
                             self.found.emit(batch)
@@ -5875,6 +5895,113 @@ class WalkJob(QThread):
                     batch, last = [], time.monotonic()
         if batch:
             self.found.emit(batch)
+        self.done.emit(n)
+
+
+SEARCH_DATES = [("", "Beliebig"), ("today", "Heute"), ("yesterday", "Gestern"), ("week", "Diese Woche"),
+                ("month", "Letzte 30 Tage"), ("year", "Dieses Jahr"), ("older", "Älter als ein Jahr")]
+SEARCH_KINDS = [("", "Alle Arten"), ("folder", "Ordner"), ("image", "Bilder"), ("video", "Videos"), ("music", "Musik"),
+                ("doc", "Dokumente"), ("archive", "Archive")]
+SEARCH_SIZES = [("", "Beliebige Größe"), ("empty", "Leer (0 KB)"), ("tiny", "Winzig (< 16 KB)"), ("small", "Klein (< 1 MB)"),
+                ("medium", "Mittel (1–128 MB)"), ("large", "Groß (128 MB–1 GB)"), ("huge", "Riesig (> 1 GB)")]
+
+
+def search_filter(f):
+    """Filter wie im Windows-Explorer (Änderungsdatum, Art, Größe) → Prüffunktion(pfad, ist_ordner) oder None."""
+    date, kind, size = f.get("date") or "", f.get("kind") or "", f.get("size") or ""
+    if not (date or kind or size):
+        return None
+    now = QDateTime.currentDateTime()
+    day0 = QDateTime(QDate.currentDate(), QTime(0, 0)).toSecsSinceEpoch()
+    lo, hi = None, None
+    if date == "today":
+        lo = day0
+    elif date == "yesterday":
+        lo, hi = day0 - 86400, day0
+    elif date == "week":
+        lo = day0 - (QDate.currentDate().dayOfWeek() - 1) * 86400
+    elif date == "month":
+        lo = now.toSecsSinceEpoch() - 30 * 86400
+    elif date == "year":
+        lo = QDateTime(QDate(QDate.currentDate().year(), 1, 1), QTime(0, 0)).toSecsSinceEpoch()
+    elif date == "older":
+        hi = now.toSecsSinceEpoch() - 365 * 86400
+    sizes = {"empty": (0, 0), "tiny": (0, 16 * 1024 - 1), "small": (0, 1024 ** 2 - 1), "medium": (1024 ** 2, 128 * 1024 ** 2),
+             "large": (128 * 1024 ** 2, 1024 ** 3), "huge": (1024 ** 3 + 1, None)}
+    kinds = {"image": IMAGE_SUFFIXES, "video": VIDEO_SUFFIXES, "music": AUDIO_SUFFIXES, "doc": DOC_SUFFIXES}
+
+    def test(path, is_dir):
+        if kind == "folder" and not is_dir:
+            return False
+        if kind and kind != "folder":
+            if is_dir:
+                return False
+            if kind == "archive":
+                if not is_archive(path):
+                    return False
+            elif path.rsplit(".", 1)[-1].lower() not in kinds.get(kind, ()) or "." not in os.path.basename(path):
+                return False
+        if size and is_dir:
+            return False
+        if date or size:
+            try:
+                st = os.stat(path)
+            except OSError:
+                return False
+            if lo is not None and st.st_mtime < lo:
+                return False
+            if hi is not None and st.st_mtime >= hi:
+                return False
+            if size:
+                a, b = sizes[size]
+                if st.st_size < a or (b is not None and st.st_size > b):
+                    return False
+        return True
+    return test
+
+
+class ContentJob(QThread):
+    """Suche im Dateiinhalt mit ripgrep (sonst grep) – liefert Dateien, in denen der Text vorkommt."""
+    found = Signal(list)
+    done = Signal(int)
+
+    def __init__(self, roots, text, hidden=False, test=None, limit=5000, parent=None):
+        super().__init__(parent)
+        self.roots, self.text, self.hidden, self.test, self.limit = roots, text, hidden, test, limit
+        self.stop = False
+
+    def run(self):
+        rg = shutil.which("rg")
+        if rg:
+            cmd = [rg, "-l", "-i", "-F", "--no-messages", "--max-filesize", "50M"] + (["--hidden"] if self.hidden else [])
+            cmd += ["--", self.text, *self.roots]
+        else:
+            cmd = ["grep", "-rIlis", "-F"] + ([] if self.hidden else ["--exclude-dir=.*", "--exclude=.*"])
+            cmd += ["--", self.text, *self.roots]
+        n, batch, last = 0, [], time.monotonic()
+        try:
+            proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, errors="replace")
+        except OSError:
+            self.done.emit(0)
+            return
+        for line in proc.stdout:
+            if self.stop:
+                proc.kill()
+                return
+            p = line.rstrip("\n")
+            if not p or (self.test is not None and not self.test(p, False)):
+                continue
+            batch.append(p)
+            n += 1
+            if n >= self.limit:
+                proc.kill()
+                break
+            if time.monotonic() - last > 0.25:
+                self.found.emit(batch)
+                batch, last = [], time.monotonic()
+        if batch:
+            self.found.emit(batch)
+        proc.wait()
         self.done.emit(n)
 
 
@@ -5951,6 +6078,33 @@ class ResultsPage(QWidget):
         self.note.setObjectName("resultsnote")
         self.note.setContentsMargins(12, 6, 12, 6)
         lay.addWidget(self.note)
+        # Suchfilter wie im Windows-Explorer
+        self.fbar = QWidget()
+        fl = QHBoxLayout(self.fbar)
+        fl.setContentsMargins(10, 0, 10, 6)
+        fl.setSpacing(6)
+        self.f_boxes = {}
+        for key, items in (("date", SEARCH_DATES), ("kind", SEARCH_KINDS), ("size", SEARCH_SIZES)):
+            c = QComboBox()
+            for v, label in items:
+                c.addItem(label, v)
+            c.currentIndexChanged.connect(lambda _=0, k=key, c=c: self._filter_changed(k, c.currentData()))
+            fl.addWidget(c)
+            self.f_boxes[key] = c
+        self.f_content = QCheckBox("Auch im Dateiinhalt")
+        self.f_content.setToolTip("Dateien finden, in denen der Suchtext vorkommt (ripgrep bzw. grep)")
+        self.f_content.toggled.connect(lambda v: self._filter_changed("content", v))
+        fl.addWidget(self.f_content)
+        fl.addStretch(1)
+        b = QPushButton("Filter zurücksetzen")
+        b.clicked.connect(self._filter_reset)
+        fl.addWidget(b)
+        b = QPushButton("Suche speichern …")
+        b.clicked.connect(lambda: self.ex.save_search())
+        fl.addWidget(b)
+        self.fbar.setVisible(False)
+        lay.addWidget(self.fbar)
+        self.cjob = None
         self.model = QStandardItemModel(0, 4)
         self.model.setHorizontalHeaderLabels(["Name", "Ordner", "Änderungsdatum", "Größe"])
         self.model.setSortRole(SORT_ROLE)
@@ -6007,9 +6161,32 @@ class ResultsPage(QWidget):
     def view(self):
         return self.stack.currentWidget()
 
+    def _filter_changed(self, key, value):
+        if getattr(self, "_filter_loading", False):
+            return
+        self.ex.search_filters[key] = value
+        if self.mode == "search":
+            QTimer.singleShot(0, self.ex._start_deep_search)
+
+    def _filter_reset(self):
+        self.ex.search_filters = {}
+        self.sync_filters()
+        if self.mode == "search":
+            QTimer.singleShot(0, self.ex._start_deep_search)
+
+    def sync_filters(self):
+        f = self.ex.search_filters
+        self._filter_loading = True
+        for key, c in self.f_boxes.items():
+            c.setCurrentIndex(max(0, c.findData(f.get(key) or "")))
+        self.f_content.setChecked(bool(f.get("content")))
+        self._filter_loading = False
+
     def set_mode(self, mode, size=112):
         """Alle Ansichten auch für Suchergebnisse, „Zuletzt verwendet“, Katalog und Papierkorb."""
         self.big = False
+        if self.mode == START:
+            mode = "details"                     # Startseite: Gruppen gibt es nur in der Liste
         g = self.grid
         row = self.ex.colors.get("row", 28)
         if mode == "details":
@@ -6066,6 +6243,16 @@ class ResultsPage(QWidget):
                     it.setIcon(QIcon(pm))
 
     def stop(self):
+        if self.cjob:
+            self.cjob.stop = True
+            try:
+                self.cjob.found.disconnect()
+                self.cjob.done.disconnect()
+            except (RuntimeError, TypeError):
+                pass
+            self.old_jobs.append(self.cjob)
+            self.cjob.finished.connect(lambda j=self.cjob: self.old_jobs.remove(j) if j in self.old_jobs else None)
+            self.cjob = None
         if self.job:
             self.job.stop = True
             try:
@@ -6103,7 +6290,18 @@ class ResultsPage(QWidget):
     def start(self, mode, roots=None, text=""):
         self.clear()
         self.mode = mode
+        self.fbar.setVisible(mode == "search")
+        if mode == "search":
+            self.sync_filters()
+        self.tree.setSortingEnabled(mode != START)
+        self.tree.setRootIsDecorated(False)
+        self.filter.setRecursiveFilteringEnabled(mode == START)
         self.stack.setCurrentWidget(self.grid if mode == GALLERY else self.tree)
+        if mode == START:
+            self.model.setHorizontalHeaderLabels(["Name", "Ort", "Geändert", "Größe"])
+            self.note.setVisible(False)
+            self.fill_start()
+            return
         if mode == GALLERY:
             self.tree.sortByColumn(2, Qt.DescendingOrder)     # neueste Bilder zuerst
         else:
@@ -6134,21 +6332,72 @@ class ResultsPage(QWidget):
             self.note.setText(f"Suche nach „{text}“ in {title_for(roots[0])} und allen Unterordnern …")
             self.note.setVisible(True)
             match = name_matcher(text)
-        self.job = WalkJob(roots, match, hidden, parent=self)
+        filt = self.ex.search_filters if mode == "search" else {}
+        test = search_filter(filt)
+        self._found = 0
+        self._left = 1
+        if mode == "search" and filt.get("content") and text.strip() not in ("", "*", "*.*"):
+            self._left = 2
+            self.cjob = ContentJob(roots, text.strip(), hidden, test, parent=self)
+            self.cjob.found.connect(self.add)
+            self.cjob.done.connect(self._done)
+            self.cjob.start()
+        self.job = WalkJob(roots, match, hidden, parent=self, test=test)
         self.job.found.connect(self.add)
         self.job.done.connect(self._done)
         self.job.start()
 
     def _done(self, n):
+        self._left = getattr(self, "_left", 1) - 1
+        if self._left > 0:
+            self._found = getattr(self, "_found", 0) + n
+            return
         self.job = None
+        self.cjob = None
         if self.mode == GALLERY:
             self.ex.update_status()
             return
+        n = len(self.items)
         txt = self.note.text().replace(" …", "")
         self.note.setText(f"{txt}: {n} Ergebnis" + ("" if n == 1 else "se") + (" (Grenze erreicht)" if n >= 5000 else ""))
         self.ex.update_status()
 
-    def add(self, paths, keep_order=False):
+    def fill_start(self):
+        """Startseite wie bei Windows 11: Angeheftet, Favoriten, Zuletzt verwendet – als Gruppen."""
+        ex = self.ex
+        loc = QStandardPaths.writableLocation
+        std = [loc(x) for x in (QStandardPaths.DesktopLocation, QStandardPaths.DownloadLocation,
+                                QStandardPaths.DocumentsLocation, QStandardPaths.PicturesLocation,
+                                QStandardPaths.MusicLocation, QStandardPaths.MoviesLocation)]
+        pinned = [p for p in std if p and p != HOME and os.path.isdir(p)] + [p for p in ex.pinned() if p not in std]
+        favs = [p for p in ex.cfg.list("favorites") if os.path.lexists(p)]
+        recent = [p for p, _t in recent_files(60)] if ex.cfg["recentTrack"] else []
+        recent = [p for p in recent if p not in favs][:25]
+        for title, paths in (("Angeheftet", pinned), ("Favoriten", favs), ("Zuletzt verwendet", recent)):
+            head = QStandardItem(f"{title}  ({len(paths)})")
+            f = head.font()
+            f.setBold(True)
+            head.setFont(f)
+            head.setEditable(False)
+            head.setSelectable(False)
+            row = [head] + [QStandardItem("") for _ in range(3)]
+            for it in row[1:]:
+                it.setEditable(False)
+                it.setSelectable(False)
+            self.model.appendRow(row)
+            self.add(paths, keep_order=True, parent=head)
+            if not paths:
+                hint = QStandardItem("Favoriten: Rechtsklick auf eine Datei ▸ „Zu Favoriten hinzufügen“" if title == "Favoriten"
+                                     else "Noch nichts da")
+                hint.setEditable(False)
+                hint.setSelectable(False)
+                hint.setForeground(QColor(ex.colors.get("textDim", "#999")))
+                head.appendRow([hint] + [QStandardItem("") for _ in range(3)])
+        for r in range(self.filter.rowCount()):
+            self.tree.setFirstColumnSpanned(r, QModelIndex(), True)
+            self.tree.expand(self.filter.index(r, 0))
+
+    def add(self, paths, keep_order=False, parent=None):
         loc = LOCALE
         for i, p in enumerate(paths):
             if p in self.items:
@@ -6173,7 +6422,7 @@ class ResultsPage(QWidget):
             row = [name, folder, mod, size]
             for it in row:
                 it.setEditable(False)
-            self.model.appendRow(row)
+            (parent or self.model).appendRow(row)
             self.items[p] = name
         self.ex.update_status()
 
@@ -6244,7 +6493,8 @@ class ResultsPage(QWidget):
 
     def _activated(self, idx):
         p = self.filter.mapToSource(idx)
-        path = self.model.item(p.row(), 0).data(PATH_ROLE)
+        it = self.model.itemFromIndex(p.siblingAtColumn(0))
+        path = it.data(PATH_ROLE) if it is not None else None
         if path:
             self.ex.open_path(path)
 
@@ -6253,13 +6503,15 @@ class ResultsPage(QWidget):
         rows = v.selectionModel().selectedRows(0) if v is self.tree else v.selectionModel().selectedIndexes()
         out = []
         for idx in rows:
-            it = self.model.item(self.filter.mapToSource(idx).row(), 0)
+            it = self.model.itemFromIndex(self.filter.mapToSource(idx).siblingAtColumn(0))
             path = it.data(PATH_ROLE) if it is not None else None
             if path and path not in out:
                 out.append(path)
         return out
 
     def count(self):
+        if self.mode == START:
+            return len(self.items)
         return self.filter.rowCount()
 
     def prune(self):
@@ -6273,9 +6525,11 @@ class ResultsPage(QWidget):
             self._busy = False
 
     def _prune(self):
+        if self.mode == START:
+            return
         for r in reversed(range(self.model.rowCount())):
             p = self.model.item(r, 0).data(PATH_ROLE)
-            if not os.path.lexists(p):
+            if p and not os.path.lexists(p):
                 self.items.pop(p, None)
                 self.model.removeRow(r)
 
@@ -7151,6 +7405,7 @@ class OptionsDialog(QDialog):
         f.addRow("Zeilenhöhe:", combo("sidebarRow", [(0, "Wie Zeilenabstand")] + [(n, f"{n} px") for n in range(22, 46, 2)]))
         f.addRow("", check("sidebarLines", "Trennlinien zwischen den Bereichen"))
         f.addRow("Bereiche:", check("showQuick", "Schnellzugriff"))
+        f.addRow("", check("startPage", "Start (angeheftete Ordner, Favoriten, zuletzt verwendet – wie Windows 11)"))
         f.addRow("", check("showRecent", "Zuletzt verwendet"))
         f.addRow("", check("showGallery", "Katalog (alle Bilder und Videos)"))
         f.addRow("", check("showPC", "Dieser PC"))
@@ -7305,7 +7560,7 @@ class OptionsDialog(QDialog):
         f.addRow("Öffnen mit:", combo("singleClick", [(False, "Doppelklick"), (True, "Einfachklick")]))
         f.addRow("Umbenennen:", check("slowClickRename", "Markiertes Element nach kurzer Pause noch einmal anklicken"))
         f.addRow("", check("renameSelectExt", "Dateiendung mit markieren"))
-        start = combo("startMode", [("pc", "Dieser PC"), ("home", "Persönlicher Ordner"),
+        start = combo("startMode", [("start", "Startseite"), ("pc", "Dieser PC"), ("home", "Persönlicher Ordner"),
                                     ("recent", "Zuletzt verwendet"), ("last", "Tabs vom letzten Mal"),
                                     ("custom", "Eigener Ordner …")])
         f.addRow("Beim Start:", start)
@@ -7363,6 +7618,7 @@ class OptionsDialog(QDialog):
         f.addRow("Tabs:", check("tabDragOut", "Tab herausziehen öffnet ein eigenes Fenster"))
         f.addRow("", check("windowInProcess", "Neue Fenster im laufenden Programm öffnen (schneller)"))
         f.addRow("Menüs:", check("menuShortcuts", "Tastenkürzel in Menüs anzeigen (z. B. Neu ▸ Ordner  Strg+Umschalt+N)"))
+        f.addRow("Eigenschaften:", check("ownProperties", "Eigenes Fenster (Berechtigungen, vorherige Versionen) statt KDE-Dialog"))
         f.addRow("Start:", check("keepRunning", "Im Hintergrund bereithalten – neue Fenster öffnen sofort"))
         f.addRow("", check("autostartBackground", "Schon bei der Anmeldung im Hintergrund starten"))
         f.addRow("Markieren:", check("checkBoxes", "Kontrollkästchen zum Markieren anzeigen"))
@@ -8121,6 +8377,485 @@ class ServerManager(QDialog):
         self.accept()
 
 
+# ── Eigenes Eigenschaften-Fenster (Allgemein, Details, Berechtigungen, Vorherige Versionen) ──
+
+class SizeJob(QThread):
+    done = Signal(int, int, int, int)  # Größe, Größe auf Datenträger, Dateien, Ordner
+
+    def __init__(self, paths, parent=None):
+        super().__init__(parent)
+        self.paths = paths
+        self.stop = False
+
+    def run(self):
+        size = disk = files = dirs = 0
+        last = time.monotonic()
+        stack = []
+        for p in self.paths:
+            try:
+                st = os.lstat(p)
+            except OSError:
+                continue
+            if stat.S_ISDIR(st.st_mode):
+                stack.append(p)
+            else:
+                size += st.st_size
+                disk += getattr(st, "st_blocks", 0) * 512
+                files += 1
+        while stack and not self.stop:
+            d = stack.pop()
+            try:
+                with os.scandir(d) as it:
+                    for e in it:
+                        try:
+                            st = e.stat(follow_symlinks=False)
+                        except OSError:
+                            continue
+                        if stat.S_ISDIR(st.st_mode):
+                            dirs += 1
+                            stack.append(e.path)
+                        else:
+                            files += 1
+                            size += st.st_size
+                            disk += getattr(st, "st_blocks", 0) * 512
+            except OSError:
+                pass
+            if time.monotonic() - last > 0.3:
+                self.done.emit(size, disk, files, dirs)
+                last = time.monotonic()
+        self.done.emit(size, disk, files, dirs)
+
+
+def snapshot_versions(path):
+    """Ältere Stände einer Datei/eines Ordners in Snapper-Snapshots (btrfs): [(Nr, Datum, Beschreibung, Pfad)].
+    Gibt (Liste, Hinweis) zurück – Hinweis, wenn /.snapshots nicht lesbar ist."""
+    path = os.path.abspath(path)
+    found, note = [], ""
+    for mnt in sorted({"/", "/home", QStorageInfo(path).rootPath() or "/"}, key=len, reverse=True):
+        if not (path == mnt or path.startswith(mnt.rstrip("/") + "/")):
+            continue
+        snapdir = os.path.join(mnt, ".snapshots")
+        if not os.path.isdir(snapdir):
+            continue
+        rel = os.path.relpath(path, mnt)
+        try:
+            nums = [d for d in os.listdir(snapdir) if d.isdigit()]
+        except PermissionError:
+            note = (f"{snapdir} ist nur mit Administratorrechten lesbar. „Als Administrator öffnen“ zeigt die Snapshots, "
+                    "oder: sudo chmod 755 " + snapdir)
+            continue
+        except OSError:
+            continue
+        for n in sorted(nums, key=int, reverse=True):
+            cand = os.path.join(snapdir, n, "snapshot", rel)
+            if not os.path.lexists(cand):
+                continue
+            date, desc = "", ""
+            try:
+                import xml.etree.ElementTree as ET
+                info = ET.parse(os.path.join(snapdir, n, "info.xml")).getroot()
+                date = (info.findtext("date") or "").strip()
+                desc = (info.findtext("description") or "").strip()
+            except (OSError, Exception):  # noqa: BLE001
+                pass
+            if date:
+                dt = QDateTime.fromString(date, "yyyy-MM-dd HH:mm:ss")
+                dt.setTimeZone(QTimeZone.utc())
+                date = LOCALE.toString(dt.toLocalTime(), "dd.MM.yyyy HH:mm") if dt.isValid() else date
+            try:
+                mt = os.lstat(cand).st_mtime
+            except OSError:
+                mt = 0
+            found.append((int(n), date, desc, cand, mt))
+        if found:
+            break
+    # gleiche Stände nur einmal zeigen (Änderungszeit + Größe)
+    out, seen = [], set()
+    for n, date, desc, cand, mt in found:
+        try:
+            key = (mt, os.lstat(cand).st_size) if not os.path.isdir(cand) else (n,)
+        except OSError:
+            key = (n,)
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append((n, date, desc, cand))
+    return out, note
+
+
+class PropertiesDialog(QDialog):
+    def __init__(self, win, paths):
+        super().__init__(win)
+        self.win, self.paths = win, paths
+        one = len(paths) == 1
+        p = paths[0]
+        name = os.path.basename(p.rstrip("/")) or p
+        self.setWindowTitle(f"Eigenschaften von „{name}“" if one else f"Eigenschaften – {len(paths)} Elemente")
+        self.resize(520, 600)
+        lay = QVBoxLayout(self)
+        tabs = QTabWidget()
+        lay.addWidget(tabs)
+        tabs.addTab(self._general(), "Allgemein")
+        if one and not os.path.isdir(p):
+            tabs.addTab(self._details(p), "Details")
+        if one:
+            tabs.addTab(self._perms(p), "Berechtigungen")
+            tabs.addTab(self._versions(p), "Vorherige Versionen")
+        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel | QDialogButtonBox.Apply)
+        bb.button(QDialogButtonBox.Cancel).setText("Abbrechen")
+        bb.button(QDialogButtonBox.Apply).setText("Übernehmen")
+        bb.accepted.connect(lambda: (self.apply(), self.accept()))
+        bb.rejected.connect(self.reject)
+        bb.button(QDialogButtonBox.Apply).clicked.connect(self.apply)
+        lay.addWidget(bb)
+        if hasattr(win, "_kde_properties"):
+            more = QPushButton("KDE-Dialog …")
+            more.setToolTip("Den KDE-Eigenschaften-Dialog öffnen (mehr Einstellungen)")
+            more.clicked.connect(lambda: (win._kde_properties(paths), self.reject()))
+            bb.addButton(more, QDialogButtonBox.ResetRole)
+        neo_frame(self, win)
+
+    def done(self, r):
+        job = getattr(self, "size_job", None)
+        if job is not None:
+            job.stop = True
+            job.wait(2000)
+        super().done(r)
+
+    # Allgemein
+    def _general(self):
+        w = QWidget()
+        f = QFormLayout(w)
+        f.setVerticalSpacing(8)
+        paths = self.paths
+        p = paths[0]
+        one = len(paths) == 1
+        fi = QFileInfo(p)
+        head = QHBoxLayout()
+        ic = QLabel()
+        icon = self.win.icon_provider.icon(fi) if one else theme_icon("folder-documents", "folder")
+        pm = self.win.thumbs.peek(p) if one and not fi.isDir() else None
+        ic.setPixmap(QPixmap(pm).scaled(48, 48, Qt.KeepAspectRatio, Qt.SmoothTransformation) if pm else icon.pixmap(48, 48))
+        head.addWidget(ic)
+        self.name_edit = QLineEdit(fi.fileName() if one else f"{len(paths)} Elemente")
+        self.name_edit.setEnabled(one and os.access(os.path.dirname(p) or "/", os.W_OK))
+        head.addWidget(self.name_edit, 1)
+        f.addRow(head)
+        if one:
+            kind = "Ordner" if fi.isDir() else MIME_DB.mimeTypeForFile(fi).comment()
+            if fi.isSymLink():
+                kind += f" (Verknüpfung → {fi.symLinkTarget()})"
+            f.addRow("Typ:", self._sel(kind))
+            if not fi.isDir():
+                app = default_app_name(p)
+                if app:
+                    f.addRow("Öffnen mit:", self._sel(app))
+        f.addRow("Ort:", self._sel(os.path.dirname(p) if one else os.path.commonpath(paths)))
+        self.size_lbl = self._sel("wird berechnet …")
+        self.disk_lbl = self._sel("")
+        f.addRow("Größe:", self.size_lbl)
+        f.addRow("Größe auf Datenträger:", self.disk_lbl)
+        if any(os.path.isdir(x) for x in paths) or not one:
+            self.count_lbl = self._sel("")
+            f.addRow("Inhalt:", self.count_lbl)
+        if one:
+            loc = LOCALE
+            st = os.lstat(p)
+            birth = fi.birthTime()
+            if birth.isValid():
+                f.addRow("Erstellt:", self._sel(loc.toString(birth, "dddd, d. MMMM yyyy, HH:mm:ss")))
+            f.addRow("Geändert:", self._sel(loc.toString(fi.lastModified(), "dddd, d. MMMM yyyy, HH:mm:ss")))
+            f.addRow("Letzter Zugriff:", self._sel(loc.toString(fi.lastRead(), "dddd, d. MMMM yyyy, HH:mm:ss")))
+            self.ro = QCheckBox("Schreibgeschützt (für alle)")
+            self.ro.setChecked(not (st.st_mode & 0o222))
+            self.ro.setEnabled(os.access(p, os.W_OK) or st.st_uid == os.getuid())
+            self.hidden = QCheckBox("Versteckt (Name mit Punkt)")
+            self.hidden.setChecked(fi.fileName().startswith("."))
+            f.addRow("Attribute:", self.ro)
+            f.addRow("", self.hidden)
+            try:
+                sv = QStorageInfo(p)
+                f.addRow("Laufwerk:", self._sel(f"{volume_name(sv) or title_for(sv.rootPath())} · {bytes(sv.fileSystemType()).decode()} · "
+                                                f"{human_size(sv.bytesAvailable())} frei"))
+            except Exception:  # noqa: BLE001
+                pass
+        self.size_job = SizeJob(paths, self)
+        self.size_job.done.connect(self._sizes)
+        self.size_job.start()
+        return w
+
+    def _sizes(self, size, disk, files, dirs):
+        self.size_lbl.setText(f"{human_size(size)}  ({LOCALE.toString(size)} Bytes)")
+        self.disk_lbl.setText(f"{human_size(disk)}  ({LOCALE.toString(disk)} Bytes)")
+        if hasattr(self, "count_lbl"):
+            self.count_lbl.setText(f"{LOCALE.toString(files)} Dateien, {LOCALE.toString(dirs)} Ordner")
+
+    @staticmethod
+    def _sel(text):
+        lab = QLabel(text)
+        lab.setWordWrap(True)
+        lab.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        return lab
+
+    # Details
+    def _details(self, p):
+        w = QWidget()
+        f = QFormLayout(w)
+        f.setVerticalSpacing(6)
+        suf = Path(p).suffix[1:].lower()
+        rows = []
+        if suf in IMAGE_SUFFIXES:
+            r = QImageReader(p)
+            size = r.size()
+            if size.isValid():
+                rows.append(("Abmessungen", f"{size.width()} × {size.height()} Pixel"))
+            rows.append(("Format", bytes(r.format()).decode().upper()))
+            img = r.read() if os.path.getsize(p) < 80 * 1024 ** 2 else QImage()
+            keys = {"Exif.Image.Make": "Kamerahersteller", "Exif.Image.Model": "Kameramodell",
+                    "Exif.Photo.DateTimeOriginal": "Aufnahmedatum", "Exif.Photo.FNumber": "Blende",
+                    "Exif.Photo.ExposureTime": "Belichtungszeit", "Exif.Photo.ISOSpeedRatings": "ISO",
+                    "Exif.Photo.FocalLength": "Brennweite"}
+            for k in img.textKeys() if not img.isNull() else []:
+                rows.append((keys.get(k, k), img.text(k)[:200]))
+            exif = exif_info(p)
+            rows += [(k, v) for k, v in exif if (k, v) not in rows]
+        if suf in MEDIA_SUFFIXES:
+            info = probe_media(p)
+            if info.get("duration"):
+                rows.append(("Länge", fmt_duration(info["duration"])))
+            if info.get("dims"):
+                rows.append(("Bildgröße", f"{info['dims'][0]} × {info['dims'][1]}"))
+            for k, label in (("title", "Titel"), ("artist", "Interpret"), ("album_artist", "Albuminterpret"), ("album", "Album")):
+                if info.get(k):
+                    rows.append((label, info[k]))
+        rating = get_rating(p)
+        if rating:
+            rows.append(("Bewertung", "★" * rating + "☆" * (5 - rating)))
+        tags = get_tags(p)
+        if tags:
+            rows.append(("Schlagwörter", ", ".join(tags)))
+        try:
+            mt = MIME_DB.mimeTypeForFile(p)
+            rows.append(("MIME-Typ", mt.name()))
+        except Exception:  # noqa: BLE001
+            pass
+        if not rows:
+            rows.append(("", "Keine weiteren Angaben"))
+        for k, v in rows:
+            f.addRow(f"{k}:" if k else "", self._sel(str(v)))
+        area = QScrollArea()
+        area.setWidgetResizable(True)
+        area.setFrameShape(QFrame.NoFrame)
+        area.setWidget(w)
+        return area
+
+    # Berechtigungen
+    def _perms(self, p):
+        w = QWidget()
+        lay = QVBoxLayout(w)
+        st = os.lstat(p)
+        try:
+            import pwd
+            import grp
+            owner = pwd.getpwuid(st.st_uid).pw_name
+            group = grp.getgrgid(st.st_gid).gr_name
+        except (KeyError, ImportError):
+            owner, group = str(st.st_uid), str(st.st_gid)
+        f = QFormLayout()
+        f.addRow("Besitzer:", self._sel(owner))
+        f.addRow("Gruppe:", self._sel(group))
+        lay.addLayout(f)
+        grid = QGridLayout()
+        grid.addWidget(QLabel(""), 0, 0)
+        for c, label in enumerate(("Lesen", "Schreiben", "Ausführen" if not os.path.isdir(p) else "Öffnen"), 1):
+            grid.addWidget(QLabel(label), 0, c)
+        self.perm_boxes = {}
+        mine = st.st_uid == os.getuid()
+        for r, (label, shift) in enumerate((("Besitzer", 6), ("Gruppe", 3), ("Andere", 0)), 1):
+            grid.addWidget(QLabel(label), r, 0)
+            for c, bit in enumerate((4, 2, 1), 1):
+                cb = QCheckBox()
+                cb.setChecked(bool(st.st_mode & (bit << shift)))
+                cb.setEnabled(mine)
+                grid.addWidget(cb, r, c)
+                self.perm_boxes[bit << shift] = cb
+        lay.addLayout(grid)
+        self.perm_mode = stat.S_IMODE(st.st_mode)
+        self.perm_lbl = QLabel()
+        self.perm_lbl.setObjectName("dim")
+        lay.addWidget(self.perm_lbl)
+        for cb in self.perm_boxes.values():
+            cb.toggled.connect(self._perm_text)
+        self._perm_text()
+        if os.path.isdir(p) and mine:
+            self.perm_rec = QCheckBox("Auch für alle enthaltenen Dateien und Ordner übernehmen")
+            lay.addWidget(self.perm_rec)
+        if not mine:
+            hint = QLabel(f"Gehört „{owner}“ – ändern nur mit Administratorrechten (Rechtsklick ▸ Als Administrator öffnen).")
+            hint.setObjectName("dim")
+            hint.setWordWrap(True)
+            lay.addWidget(hint)
+        lay.addStretch(1)
+        return w
+
+    def _perm_bits(self):
+        mode = self.perm_mode & ~0o777
+        for bit, cb in self.perm_boxes.items():
+            if cb.isChecked():
+                mode |= bit
+        return mode
+
+    def _perm_text(self):
+        m = self._perm_bits()
+        self.perm_lbl.setText(f"Oktal: {m & 0o7777:04o}   ·   {stat.filemode(m | stat.S_IFREG)[1:]}")
+
+    # Vorherige Versionen
+    def _versions(self, p):
+        w = QWidget()
+        lay = QVBoxLayout(w)
+        info = QLabel("Ältere Stände aus Snapper-Snapshots (btrfs). Öffnen zeigt den alten Stand, "
+                      "Wiederherstellen kopiert ihn zurück (bei gleichem Namen wirst du gefragt).")
+        info.setWordWrap(True)
+        info.setObjectName("dim")
+        lay.addWidget(info)
+        self.ver_list = QTreeWidget()
+        self.ver_list.setHeaderLabels(["Datum", "Snapshot", "Beschreibung"])
+        self.ver_list.setRootIsDecorated(False)
+        self.ver_list.itemDoubleClicked.connect(lambda it, _c: self._ver_open(it))
+        lay.addWidget(self.ver_list, 1)
+        self.ver_note = QLabel("Wird gesucht …")
+        self.ver_note.setWordWrap(True)
+        self.ver_note.setObjectName("dim")
+        lay.addWidget(self.ver_note)
+        row = QHBoxLayout()
+        row.addStretch(1)
+        for label, slot in (("Öffnen", lambda: self._ver_open(self.ver_list.currentItem())),
+                            ("Wiederherstellen …", lambda: self._ver_restore(self.ver_list.currentItem()))):
+            b = QPushButton(label)
+            b.clicked.connect(slot)
+            row.addWidget(b)
+        lay.addLayout(row)
+        QTimer.singleShot(50, lambda: self._ver_fill(p))
+        return w
+
+    def _ver_fill(self, p):
+        versions, note = snapshot_versions(p)
+        for n, date, desc, cand in versions:
+            it = QTreeWidgetItem([date or "?", f"#{n}", desc])
+            it.setData(0, Qt.UserRole, cand)
+            self.ver_list.addTopLevelItem(it)
+        for c in range(3):
+            self.ver_list.resizeColumnToContents(c)
+        if versions:
+            self.ver_list.setCurrentItem(self.ver_list.topLevelItem(0))
+        self.ver_note.setText(note or ("" if versions else "Keine vorherigen Versionen gefunden "
+                                       "(kein Snapper-Snapshot enthält dieses Element)."))
+
+    def _ver_open(self, it):
+        if it is None:
+            return
+        cand = it.data(0, Qt.UserRole)
+        if os.path.isdir(cand):
+            self.win.add_tab(cand)
+        else:
+            self.win.open_path(cand)
+
+    def _ver_restore(self, it):
+        if it is None:
+            return
+        cand = it.data(0, Qt.UserRole)
+        target = os.path.dirname(self.paths[0])
+        if QMessageBox.question(self, "Wiederherstellen", f"Den Stand vom {it.text(0)} nach „{target}“ zurückkopieren?\n\n"
+                                "Gibt es die Datei dort noch, kannst du ersetzen oder beide behalten.") != QMessageBox.Yes:
+            return
+        self.win.transfer([cand], target, False)
+        self.accept()
+
+    # Übernehmen
+    def apply(self):
+        p = self.paths[0]
+        if len(self.paths) != 1 or not os.path.lexists(p):
+            return
+        try:
+            if hasattr(self, "perm_boxes") and self.perm_boxes and next(iter(self.perm_boxes.values())).isEnabled():
+                mode = self._perm_bits()
+                if mode != self.perm_mode:
+                    os.chmod(p, mode)
+                    self.perm_mode = mode
+                if getattr(self, "perm_rec", None) is not None and self.perm_rec.isChecked():
+                    for folder, dirs, files in os.walk(p):
+                        for d in dirs:
+                            os.chmod(os.path.join(folder, d), mode)
+                        for fname in files:
+                            fp = os.path.join(folder, fname)
+                            if not os.path.islink(fp):
+                                os.chmod(fp, mode & ~0o111 | (os.lstat(fp).st_mode & 0o111))
+            if hasattr(self, "ro") and self.ro.isEnabled():
+                st = os.lstat(p)
+                cur_ro = not (st.st_mode & 0o222)
+                if self.ro.isChecked() != cur_ro:
+                    os.chmod(p, (st.st_mode & ~0o222) if self.ro.isChecked() else (st.st_mode | 0o200))
+            new = self.name_edit.text().strip()
+            if hasattr(self, "hidden"):
+                base = new.lstrip(".") if new else new
+                new = ("." + base) if self.hidden.isChecked() else base
+            if new and new != os.path.basename(p) and "/" not in new:
+                dst = os.path.join(os.path.dirname(p), new)
+                if os.path.lexists(dst):
+                    QMessageBox.warning(self, "Umbenennen", f"„{new}“ gibt es dort schon.")
+                    return
+                os.rename(p, dst)
+                self.win.push_undo(("rename", [(p, dst)]))
+                self.paths = [dst]
+                self.name_edit.setText(new)
+        except OSError as e:
+            QMessageBox.warning(self, "Eigenschaften", plain_error(e))
+
+
+def has_kio_admin():
+    pats = ["/usr/lib/qt6/plugins/kf6/kio/admin.so", "/usr/lib64/qt6/plugins/kf6/kio/admin.so",
+            "/usr/lib/x86_64-linux-gnu/qt6/plugins/kf6/kio/admin.so"]
+    return any(os.path.exists(x) for x in pats)
+
+
+def exif_info(path):
+    """Ein paar EXIF-Angaben über exiftool oder exiv2, falls installiert (sonst leer)."""
+    tool = shutil.which("exiftool")
+    out = []
+    try:
+        if tool:
+            r = subprocess.run([tool, "-s2", "-Make", "-Model", "-DateTimeOriginal", "-ExposureTime", "-FNumber", "-ISO",
+                                "-FocalLength", "-LensModel", "-GPSPosition", path], capture_output=True, text=True, timeout=6)
+            names = {"Make": "Kamerahersteller", "Model": "Kameramodell", "DateTimeOriginal": "Aufnahmedatum",
+                     "ExposureTime": "Belichtungszeit", "FNumber": "Blende", "ISO": "ISO", "FocalLength": "Brennweite",
+                     "LensModel": "Objektiv", "GPSPosition": "GPS-Position"}
+            for line in r.stdout.splitlines():
+                k, _sep, v = line.partition(": ")
+                if k in names and v:
+                    out.append((names[k], v))
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return out
+
+
+def default_app_name(path):
+    try:
+        mt = MIME_DB.mimeTypeForFile(path).name()
+        r = subprocess.run(["xdg-mime", "query", "default", mt], capture_output=True, text=True, timeout=3)
+        desktop = r.stdout.strip()
+        if not desktop:
+            return ""
+        for base in QStandardPaths.standardLocations(QStandardPaths.ApplicationsLocation):
+            f = Path(base) / desktop
+            if f.exists():
+                for line in f.read_text(errors="replace").splitlines():
+                    if line.startswith("Name="):
+                        return line[5:]
+        return desktop.removesuffix(".desktop")
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
 class NetDialog(QDialog):
     def __init__(self, parent, name="", url=""):
         super().__init__(parent)
@@ -8454,6 +9189,7 @@ class Explorer(QMainWindow):
         self.mounts = []
         self.tab_states, self.next_tab = {}, 1
         self.closed_tabs = []
+        self.search_filters = {}
         self._iconed = []
         self.base_icon_theme = QIcon.themeName()
         self.colors = DARK
@@ -8569,6 +9305,8 @@ class Explorer(QMainWindow):
         mode = self.cfg["startMode"]
         if mode == "pc":
             return THIS_PC
+        if mode == "start":
+            return START if self.cfg["startPage"] else HOME
         if mode == "recent":
             return RECENT if self.cfg["recentTrack"] else HOME
         if mode == "custom":
@@ -9137,6 +9875,9 @@ class Explorer(QMainWindow):
                     ("Bilder", loc(QStandardPaths.PicturesLocation), "neo11-nav-pictures|folder-pictures"),
                     ("Musik", loc(QStandardPaths.MusicLocation), "neo11-nav-music|folder-music"),
                     ("Videos", loc(QStandardPaths.MoviesLocation), "neo11-nav-videos|folder-videos")]
+        if cfg["startPage"]:
+            self._sidebar_item(sb, "Start", START, "neo11-nav-home|user-home|go-home",
+                               "Angeheftete Ordner, Favoriten und zuletzt verwendete Dateien")
         if cfg["showRecent"] and cfg["recentTrack"]:
             self._sidebar_item(sb, "Zuletzt verwendet", RECENT, "neo11-nav-recent|document-open-recent|folder-recent",
                                "Zuletzt geöffnete Dateien")
@@ -9154,7 +9895,7 @@ class Explorer(QMainWindow):
                 it = self._tree_root(self._sidebar_item(sb, title_for(path), path, "folder"))
                 it.setData(0, PIN_ROLE, True)
         else:
-            self._tree_root(self._sidebar_item(sb, "Start", HOME, "user-home"))
+            self._tree_root(self._sidebar_item(sb, "Persönlicher Ordner" if cfg["startPage"] else "Start", HOME, "user-home"))
         if cfg["showQuick"] and not cfg["personalFolders"]:
             self._sidebar_spacer()
             quick = self._sidebar_header("Schnellzugriff", "starred-symbolic|bookmarks|starred")
@@ -9208,6 +9949,15 @@ class Explorer(QMainWindow):
             add = self._sidebar_item(netroot, "Netzwerkadresse hinzufügen", None, "list-add", "smb://, sftp://, ftp:// …")
             add.setData(0, ACTION_ROLE, "add-net")
             add.setForeground(0, QColor(getattr(self, "pane_colors", DARK)["textDim"]))
+        saved = self.saved_searches()
+        if saved:
+            self._sidebar_spacer()
+            sh = self._sidebar_header("Gespeicherte Suchen", "edit-find|system-search")
+            for entry in saved:
+                it = self._sidebar_item(sh, entry["name"], None, "edit-find|system-search",
+                                        f"„{entry.get('text')}“ in {entry.get('root')}")
+                it.setData(0, ACTION_ROLE, "saved-search")
+                it.setData(0, SEARCH_ROLE, entry["name"])
         servers = [x for x in self.servers() if x.get("sidebar", True) and x.get("host")]
         if cfg["showServers"] and servers:
             self._sidebar_spacer()
@@ -9266,6 +10016,11 @@ class Explorer(QMainWindow):
         if item.data(0, ACTION_ROLE) == "servers":
             self.show_servers()
             return
+        if item.data(0, ACTION_ROLE) == "saved-search":
+            entry = next((x for x in self.saved_searches() if x["name"] == item.data(0, SEARCH_ROLE)), None)
+            if entry:
+                self.run_saved_search(entry)
+            return
         if item.data(0, ACTION_ROLE) == "group":
             item.setExpanded(not item.isExpanded())
             return
@@ -9292,6 +10047,15 @@ class Explorer(QMainWindow):
         m = QMenu(self)
         url = item.data(0, NET_ROLE)
         path = item.data(0, Qt.UserRole)
+        if item.data(0, ACTION_ROLE) == "saved-search":
+            nm = item.data(0, SEARCH_ROLE)
+            entry = next((x for x in self.saved_searches() if x["name"] == nm), None)
+            if entry:
+                m.addAction(theme_icon("edit-find"), "Suche starten", lambda: self.run_saved_search(entry))
+                m.addSeparator()
+                m.addAction(theme_icon("list-remove"), "Entfernen", lambda: self.remove_saved_search(nm))
+                m.exec(self.sidebar.viewport().mapToGlobal(pos))
+            return
         sid = item.data(0, SERVER_ROLE)
         srv = next((x for x in self.servers() if x["id"] == sid), None) if sid else None
         if srv:
@@ -9751,6 +10515,8 @@ class Explorer(QMainWindow):
     def _tab_icon_raw(self, path):
         if path == THIS_PC:
             return theme_icon("computer", "drive-harddisk")
+        if path == START:
+            return theme_icon("neo11-nav-home", "user-home", "go-home")
         if path == RECENT:
             return theme_icon("neo11-nav-recent", "document-open-recent", "folder-recent")
         if path == GALLERY:
@@ -10087,6 +10853,44 @@ class Explorer(QMainWindow):
         self.apply_folder_view("search:")
         self._update_zoom_visibility()
         self.update_status()
+
+    def saved_searches(self):
+        try:
+            data = json.loads(self.cfg["savedSearches"] or "[]")
+            return [x for x in data if isinstance(x, dict) and x.get("name")]
+        except ValueError:
+            return []
+
+    def save_search(self):
+        from PySide6.QtWidgets import QInputDialog
+        text = self.search.text().strip()
+        if not text:
+            return
+        name, ok = QInputDialog.getText(self, "Suche speichern", "Name in der Navigation:",
+                                        text=f"„{text}“ in {title_for(self.current)}")
+        if not ok or not name.strip():
+            return
+        items = [x for x in self.saved_searches() if x["name"] != name.strip()]
+        items.append(dict(name=name.strip(), root=self.current, text=text, filters=dict(self.search_filters)))
+        self.cfg["savedSearches"] = json.dumps(items, ensure_ascii=False)
+        self.fill_sidebar()
+        self.status.setText(f"Suche „{name.strip()}“ gespeichert")
+
+    def run_saved_search(self, entry):
+        root = entry.get("root") or HOME
+        if not os.path.isdir(root):
+            QMessageBox.warning(self, APP_NAME, f"Der Ordner „{root}“ ist nicht (mehr) vorhanden.")
+            return
+        if self.current != root:
+            self.navigate(root)
+        self.search_filters = dict(entry.get("filters") or {})
+        self.search.setText(entry.get("text") or "*")
+        self.search_timer.stop()
+        self._start_deep_search()
+
+    def remove_saved_search(self, name):
+        self.cfg["savedSearches"] = json.dumps([x for x in self.saved_searches() if x["name"] != name], ensure_ascii=False)
+        self.fill_sidebar()
 
     def _end_deep_search(self):
         self.results.clear()
@@ -10946,6 +11750,13 @@ class Explorer(QMainWindow):
         paths = [p for p in paths if p != THIS_PC]
         if not paths:
             return
+        if self.cfg["ownProperties"] and all(os.path.lexists(p) for p in paths) and not any(p in VIRTUAL for p in paths):
+            PropertiesDialog(self, paths).exec()
+            self.update_status()
+            return
+        self._kde_properties(paths)
+
+    def _kde_properties(self, paths):
         if not run_detached(kio("openProperties", *[QUrl.fromLocalFile(p).toString() for p in paths])):
             p = paths[0]
             st = os.stat(p)
@@ -11559,7 +12370,56 @@ class Explorer(QMainWindow):
         target = unique_path(folder, f"{base}.{fmt}")
         self._run_task(lambda: create_archive(paths, target, fmt), f"„{os.path.basename(target)}“ wird erstellt …", target)
 
+    def favorites_menu(self, menu, sel):
+        if not sel:
+            return
+        favs = self.cfg.list("favorites")
+        if all(p in favs for p in sel):
+            menu.addAction(theme_icon("starred-symbolic", "starred", "bookmark-remove"), "Aus Favoriten entfernen",
+                           lambda: self.set_favorite(sel, False))
+        else:
+            menu.addAction(theme_icon("non-starred-symbolic", "starred", "bookmark-new"), "Zu Favoriten hinzufügen",
+                           lambda: self.set_favorite(sel, True))
+
+    def show_versions(self, path):
+        d = PropertiesDialog(self, [path])
+        tabs = d.findChild(QTabWidget)
+        if tabs is not None:
+            tabs.setCurrentIndex(tabs.count() - 1)
+        d.exec()
+
+    def open_as_admin(self, path):
+        """Ordner/Datei mit Administratorrechten – über KDEs kio-admin (Polkit fragt nach dem Passwort)."""
+        if not has_kio_admin():
+            QMessageBox.information(self, "Als Administrator öffnen",
+                                    "Dafür wird das KDE-Paket kio-admin benötigt:\n\nsudo pacman -S kio-admin\n\n"
+                                    "Danach Neo Explorer einmal beenden (Mehr ▸ Neo Explorer beenden).")
+            return
+        u = QUrl.fromLocalFile(path)
+        u.setScheme("admin")
+        url = u.toString()
+        if os.path.isdir(path):
+            self.connect_network(url, new_tab=True)
+        elif not run_detached(kio("exec", url)):
+            QMessageBox.warning(self, APP_NAME, "kioclient wurde nicht gefunden.")
+
+    def set_favorite(self, paths, on):
+        favs = [p for p in self.cfg.list("favorites") if p not in paths]
+        if on:
+            favs = list(paths) + favs
+        self.cfg["favorites"] = favs[:200]
+        self.status.setText("Zu Favoriten hinzugefügt" if on else "Aus Favoriten entfernt")
+        if self.current == START:
+            self.refresh()
+
     def archive_menu(self, menu, sel):
+        self.favorites_menu(menu, sel)
+        if len(sel) == 1 and not kiofuse_match(sel[0]):
+            menu.addAction(theme_icon("document-open-recent", "view-history"), "Vorherige Versionen …",
+                           lambda p=sel[0]: self.show_versions(p))
+            menu.addAction(theme_icon("system-run", "dialog-password", "security-high"),
+                           "Als Administrator öffnen" if os.path.isdir(sel[0]) else "Als Administrator bearbeiten",
+                           lambda p=sel[0]: self.open_as_admin(p))
         if len(sel) == 1 and sel[0].lower().endswith((".iso", ".img")) and shutil.which("udisksctl"):
             menu.addAction(theme_icon("media-mount", "media-optical"), "Bereitstellen (als Laufwerk einhängen)",
                            lambda p=sel[0]: self.mount_image(p))
