@@ -11,7 +11,8 @@ BUS_NAME = "de.rembrandtz4.NeoExplorer"
 def _hand_over():
     """Läuft Neo Explorer schon (auch unsichtbar im Hintergrund), den Aufruf dorthin weiterreichen –
     das Fenster erscheint dann sofort, ohne Python und Qt ein zweites Mal zu laden."""
-    if __name__ != "__main__" or any(a in ("--dbus", "--hintergrund", "--neu") for a in _sys.argv[1:]):
+    if __name__ != "__main__" or any(a in ("--dbus", "--hintergrund", "--neu", "--profile") or a.startswith(("--export", "--import"))
+                                     for a in _sys.argv[1:]):
         return
     import shutil as _sh
     import subprocess as _sp
@@ -34,6 +35,7 @@ def _hand_over():
 
 _hand_over()
 
+import base64
 import ctypes
 import ctypes.util
 import fnmatch
@@ -57,14 +59,14 @@ from PySide6.QtGui import (QAbstractFileIconProvider, QColor, QDesktopServices, 
                            QStandardItem, QStandardItemModel)
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QColorDialog, QComboBox, QDialog, QDialogButtonBox,
                                QBoxLayout, QFileIconProvider, QFileSystemModel, QFormLayout, QFrame, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
-                               QColumnView, QListView, QListWidget, QListWidgetItem, QMainWindow, QSizePolicy, QStyle, QMenu, QMessageBox, QPlainTextEdit, QProgressBar, QProgressDialog, QPushButton,
+                               QColumnView, QListView, QListWidget, QListWidgetItem, QGridLayout, QMainWindow, QSizePolicy, QStyle, QMenu, QMessageBox, QPlainTextEdit, QProgressBar, QProgressDialog, QPushButton,
                                QScrollArea, QScrollBar, QSlider, QSpinBox, QSplitter, QStackedWidget, QStyledItemDelegate,
                                QStyleOptionViewItem, QTabBar, QTabWidget, QToolButton, QTreeView, QTreeWidget, QTreeWidgetItem, QWidgetAction,
                                QVBoxLayout, QWidget)
 
 APP_NAME = "Neo Explorer"
 APP_ID = "neoexplorer"
-VERSION = "1.3.21"
+VERSION = "1.3.22"
 
 LOCALE = QLocale(QLocale.German, QLocale.Germany)
 MIME_DB = QMimeDatabase()
@@ -376,7 +378,8 @@ DEFAULTS = {
     "accent": "silver",
     "accentCustom": "#3d8fe0",  # eigene Akzentfarbe („…“ in der Palette)
     "bgColor": "",              # Hintergrund: "" = Neo11-Standard, "light" = hell, sonst Farbe (#rrggbb)
-    "neonoteColors": False,     # Akzent und Hintergrund von NeoNote übernehmen
+    "neonoteColors": False,
+    "activeProfile": "",        # zuletzt aktiviertes Profil (Optionen ▸ Sichern)     # Akzent und Hintergrund von NeoNote übernehmen
     "iconTheme": "auto",        # auto | system | win11 | breeze | breeze-dark
     "fontSize": 10,
     "density": "normal",        # compact | normal | spacious
@@ -7293,6 +7296,38 @@ class OptionsDialog(QDialog):
         f.addRow("", check("copyGraph", "„Mehr Details“ mit Tempo-Verlauf aufgeklappt"))
         tabs.addTab(w, "Kopieren")
 
+        # ── Sichern & Profile ──
+        w, f = page()
+        f.addRow("", dim("Alle Einstellungen als Datei mitnehmen – z. B. auf einen anderen Rechner."))
+        self.exp_views = QCheckBox("Ansicht je Ordner mitnehmen (Sortierung, Spalten, Ansicht)")
+        self.exp_views.setChecked(True)
+        f.addRow("Datei:", self.exp_views)
+        row = QHBoxLayout()
+        for label, slot in (("Exportieren …", self._export), ("Importieren …", self._import),
+                            ("Sicherungen anzeigen", self._show_backups)):
+            b = QPushButton(label)
+            b.clicked.connect(slot)
+            row.addWidget(b)
+        row.addStretch(1)
+        f.addRow("", row)
+        f.addRow("", dim("Vor jedem Import und jedem Profilwechsel wird der alte Stand automatisch gesichert."))
+        self.prof_list = QListWidget()
+        self.prof_list.setMinimumHeight(150)
+        self.prof_list.itemDoubleClicked.connect(lambda *_: self._prof_activate())
+        f.addRow("Profile:", self.prof_list)
+        grid = QGridLayout()
+        for k, (label, slot) in enumerate((("Neu aus aktuellem Stand …", self._prof_new), ("Aktivieren", self._prof_activate),
+                                           ("Aktuellen Stand speichern", self._prof_save), ("Umbenennen …", self._prof_rename),
+                                           ("Löschen", self._prof_delete), ("Exportieren …", self._prof_export),
+                                           ("Importieren …", self._prof_import))):
+            b = QPushButton(label)
+            b.clicked.connect(slot)
+            grid.addWidget(b, k // 3, k % 3)
+        f.addRow("", grid)
+        f.addRow("", dim("Umschalten auch über Mehr ▸ Profil oder per Befehl: neoexplorer --profil NAME"))
+        self._fill_profiles()
+        tabs.addTab(w, "Sichern")
+
         bottom = QHBoxLayout()
         self.live = QCheckBox("Änderungen sofort als Vorschau zeigen")
         self.live.setChecked(cfg["optionsPreview"])
@@ -7367,6 +7402,203 @@ class OptionsDialog(QDialog):
             self.win.apply_settings()
         self.pending.clear()
         super().reject()
+
+    # ── Sichern & Profile ──
+    def _fill_profiles(self):
+        self.prof_list.clear()
+        act = self.win.cfg["activeProfile"]
+        for name, _f, views in list_profiles():
+            it = QListWidgetItem(("✓  " if name == act else "     ") + name + ("   (mit Ordneransichten)" if views else ""))
+            it.setData(Qt.UserRole, name)
+            self.prof_list.addItem(it)
+        if not self.prof_list.count():
+            it = QListWidgetItem("Noch keine Profile – „Neu aus aktuellem Stand …“ legt eins an")
+            it.setFlags(Qt.NoItemFlags)
+            self.prof_list.addItem(it)
+
+    def _prof_name(self):
+        it = self.prof_list.currentItem()
+        return it.data(Qt.UserRole) if it is not None else None
+
+    def _commit_pending(self):
+        if self.pending or self.snapshot:
+            self.apply()
+
+    def _reopen(self):
+        idx = self.tabs.currentIndex()
+        super().accept()
+        QTimer.singleShot(0, lambda: self.win.show_options(self.tabs.tabText(idx)))
+
+    def _ask_name(self, title, text=""):
+        from PySide6.QtWidgets import QInputDialog
+        name, ok = QInputDialog.getText(self, title, "Name des Profils:", text=text)
+        name = name.strip()
+        return name if ok and name else None
+
+    def _prof_new(self):
+        name = self._ask_name("Neues Profil")
+        if not name:
+            return
+        if any(n == name for n, _f, _v in list_profiles()) and QMessageBox.question(
+                self, "Neues Profil", f"Ein Profil „{name}“ gibt es schon. Überschreiben?") != QMessageBox.Yes:
+            return
+        views = QMessageBox.question(self, "Neues Profil", "Sollen die Ansichten je Ordner zum Profil gehören?\n\n"
+                                     "Nein = alle Profile teilen sich die Ordneransichten.",
+                                     QMessageBox.Yes | QMessageBox.No, QMessageBox.No) == QMessageBox.Yes
+        self._commit_pending()
+        save_profile(self.win.cfg, name, views)
+        self.win.cfg["activeProfile"] = name
+        self._fill_profiles()
+
+    def _prof_activate(self):
+        name = self._prof_name()
+        if not name:
+            return
+        self._commit_pending()
+        backup_settings(self.win.cfg, "vor-profilwechsel")
+        if activate_profile(self.win.cfg, name):
+            reload_all_windows()
+            self.win.status.setText(f"Profil „{name}“ aktiv")
+            self._reopen()
+
+    def _prof_save(self):
+        name = self._prof_name()
+        if not name:
+            return
+        self._commit_pending()
+        views = next((v for n, _f, v in list_profiles() if n == name), False)
+        save_profile(self.win.cfg, name, views)
+        self.win.cfg["activeProfile"] = name
+        self._fill_profiles()
+        self.win.status.setText(f"Aktueller Stand im Profil „{name}“ gespeichert")
+
+    def _prof_rename(self):
+        old = self._prof_name()
+        if not old:
+            return
+        new = self._ask_name("Profil umbenennen", old)
+        if not new or new == old:
+            return
+        f = _profile_file(old)
+        try:
+            data = read_settings_file(f)
+            data["profile"] = new
+            write_settings_file(_profile_file(new), data)
+            if _profile_file(new) != f:
+                f.unlink()
+        except (OSError, ValueError) as e:
+            QMessageBox.warning(self, "Profil umbenennen", str(e))
+            return
+        if self.win.cfg["activeProfile"] == old:
+            self.win.cfg["activeProfile"] = new
+        self._fill_profiles()
+
+    def _prof_delete(self):
+        name = self._prof_name()
+        if not name or QMessageBox.question(self, "Profil löschen", f"Profil „{name}“ löschen?\n\n"
+                                            "Die aktuellen Einstellungen bleiben, wie sie sind.") != QMessageBox.Yes:
+            return
+        try:
+            _profile_file(name).unlink()
+        except OSError:
+            pass
+        if self.win.cfg["activeProfile"] == name:
+            self.win.cfg["activeProfile"] = ""
+        self._fill_profiles()
+
+    def _prof_export(self):
+        name = self._prof_name()
+        if not name:
+            return
+        from PySide6.QtWidgets import QFileDialog
+        target, _ = QFileDialog.getSaveFileName(self, "Profil exportieren", os.path.join(HOME, f"{name}.neoexplorer.json"),
+                                                "Neo-Explorer-Einstellungen (*.json)")
+        if target:
+            shutil.copyfile(_profile_file(name), target)
+
+    def _prof_import(self):
+        from PySide6.QtWidgets import QFileDialog
+        src, _ = QFileDialog.getOpenFileName(self, "Profil importieren", HOME, "Neo-Explorer-Einstellungen (*.json)")
+        if not src:
+            return
+        try:
+            data = read_settings_file(src)
+        except (OSError, ValueError) as e:
+            QMessageBox.warning(self, "Profil importieren", f"Die Datei lässt sich nicht lesen:\n{e}")
+            return
+        name = self._ask_name("Profil importieren", data.get("profile") or Path(src).name.split(".")[0])
+        if not name:
+            return
+        data.update(profile=name, withViews=bool(data.get("withViews") or data.get("folderViews")))
+        write_settings_file(_profile_file(name), data)
+        self._fill_profiles()
+
+    def _export(self):
+        from PySide6.QtWidgets import QFileDialog
+        stamp = QDate.currentDate().toString("yyyy-MM-dd")
+        target, _ = QFileDialog.getSaveFileName(self, "Einstellungen exportieren",
+                                                os.path.join(HOME, f"neoexplorer-{stamp}.neoexplorer.json"),
+                                                "Neo-Explorer-Einstellungen (*.json)")
+        if not target:
+            return
+        self._commit_pending()
+        try:
+            write_settings_file(target, settings_snapshot(self.win.cfg, views=self.exp_views.isChecked()))
+        except OSError as e:
+            QMessageBox.warning(self, "Exportieren", str(e))
+            return
+        self.win.status.setText(f"Einstellungen exportiert: {target}")
+
+    def _import(self):
+        from PySide6.QtWidgets import QFileDialog
+        src, _ = QFileDialog.getOpenFileName(self, "Einstellungen importieren", HOME, "Neo-Explorer-Einstellungen (*.json)")
+        if not src:
+            return
+        try:
+            data = read_settings_file(src)
+        except (OSError, ValueError) as e:
+            QMessageBox.warning(self, "Importieren", f"Die Datei lässt sich nicht lesen:\n{e}")
+            return
+        d = QDialog(self)
+        d.setWindowTitle("Einstellungen importieren")
+        lay = QVBoxLayout(d)
+        lay.addWidget(QLabel(f"Datei von Neo Explorer {data.get('version', '?')}, erstellt "
+                             f"{(data.get('created') or '?').replace('T', ' ')[:16]}.\nWas soll übernommen werden?"))
+        c_opt = QCheckBox(f"Optionen ({len(data.get('options') or {})})")
+        c_opt.setChecked(True)
+        c_view = QCheckBox(f"Ansicht je Ordner ({len(data.get('folderViews') or {})} Einträge)")
+        c_view.setChecked(bool(data.get("folderViews")))
+        c_view.setEnabled(bool(data.get("folderViews")))
+        c_repl = QCheckBox("Bisherige Ordneransichten vorher löschen")
+        c_extra = QCheckBox(f"Weiteres, z. B. eigene Kontextmenü-Einträge ({len(data.get('extra') or {})})")
+        c_extra.setChecked(bool(data.get("extra")))
+        c_extra.setEnabled(bool(data.get("extra")))
+        for c in (c_opt, c_view, c_repl, c_extra):
+            lay.addWidget(c)
+        note = QLabel("Der jetzige Stand wird vorher gesichert (Sicherungen anzeigen).")
+        note.setObjectName("dim")
+        lay.addWidget(note)
+        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        bb.button(QDialogButtonBox.Ok).setText("Übernehmen")
+        bb.accepted.connect(d.accept)
+        bb.rejected.connect(d.reject)
+        lay.addWidget(bb)
+        neo_frame(d, self.win)
+        if d.exec() != QDialog.Accepted:
+            return
+        self.pending.clear()
+        self.snapshot.clear()
+        backup_settings(self.win.cfg)
+        n = settings_apply(self.win.cfg, data, options=c_opt.isChecked(), views=c_view.isChecked(),
+                           extra=c_extra.isChecked(), replace_views=c_repl.isChecked())
+        reload_all_windows()
+        self.win.status.setText(f"Einstellungen importiert ({n} Werte)")
+        self._reopen()
+
+    def _show_backups(self):
+        BACKUP_DIR.mkdir(parents=True, exist_ok=True)
+        self.win.add_tab(str(BACKUP_DIR))
+        super().accept()
 
     def _reset_views(self):
         if QMessageBox.question(self, "Ansichten zurücksetzen",
@@ -7965,6 +8197,25 @@ class Explorer(QMainWindow):
             b.setPopupMode(QToolButton.InstantPopup)
         return b
 
+    def _fill_profile_menu(self, m):
+        m.clear()
+        act = self.cfg["activeProfile"]
+        names = [n for n, _f, _v in list_profiles()]
+        for name in names:
+            a = m.addAction(name, lambda n=name: self.switch_profile(n))
+            a.setCheckable(True)
+            a.setChecked(name == act)
+        if not names:
+            m.addAction("Noch keine Profile").setEnabled(False)
+        m.addSeparator()
+        m.addAction("Profile verwalten …", lambda: self.show_options("Sichern"))
+
+    def switch_profile(self, name):
+        backup_settings(self.cfg, "vor-profilwechsel")
+        if activate_profile(self.cfg, name):
+            reload_all_windows()
+            self.status.setText(f"Profil „{name}“ aktiv")
+
     def _act(self, menu, icon, text, slot, checkable=False, shortcut=None):
         a = menu.addAction(text)
         if icon:
@@ -8171,6 +8422,8 @@ class Explorer(QMainWindow):
         more.addSeparator()
         self._act(more, "document-properties", "Eigenschaften", self.properties, shortcut="Alt+Return")
         self._act(more, "configure|settings-configure", "Optionen", self.show_options, shortcut="Ctrl+,")
+        prof_menu = more.addMenu("Profil")
+        prof_menu.aboutToShow.connect(lambda m=prof_menu: self._fill_profile_menu(m))
         self._act(more, "help-about", f"Über {APP_NAME}", self.about)
         self._act(more, "application-exit", f"{APP_NAME} beenden", quit_all, shortcut="Ctrl+Q")
         lay.addWidget(self._button("view-more-horizontal-symbolic|overflow-menu|application-menu", "Mehr", "Weitere Optionen", menu=more))
@@ -11734,6 +11987,231 @@ class Explorer(QMainWindow):
         QTimer.singleShot(0, park_check)
 
 
+# ── Einstellungen sichern, übertragen, Profile ────────────────────────────────
+
+STATE_KEYS = {"geometry", "headerState", "splitter", "currentTab", "tabs", "activeProfile"}
+CONF_DIR = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "neoexplorer"
+PROFILE_DIR = CONF_DIR / "profile"
+BACKUP_DIR = CONF_DIR / "sicherungen"
+
+
+def _enc(v):
+    if isinstance(v, (QByteArray, bytes, bytearray)):
+        return {"__bytes__": base64.b64encode(bytes(v)).decode()}
+    if isinstance(v, (list, tuple)):
+        return [_enc(x) for x in v]
+    if isinstance(v, dict):
+        return {k: _enc(x) for k, x in v.items()}
+    if isinstance(v, (str, int, float, bool)) or v is None:
+        return v
+    return str(v)
+
+
+def _dec(v):
+    if isinstance(v, dict) and "__bytes__" in v:
+        return QByteArray(base64.b64decode(v["__bytes__"]))
+    if isinstance(v, list):
+        return [_dec(x) for x in v]
+    return v
+
+
+def settings_snapshot(cfg, views=True, extra=True):
+    """Alle Einstellungen als lesbares Wörterbuch: Optionen, Ansicht je Ordner, weitere (Kontextmenü usw.)."""
+    st = cfg.s
+    st.sync()
+    data = {"app": APP_NAME, "format": 1, "version": VERSION,
+            "created": QDateTime.currentDateTime().toString(Qt.ISODate), "options": {}}
+    for k in DEFAULTS:
+        if k in STATE_KEYS:
+            continue
+        data["options"][k] = _enc(cfg[k])
+    if views:
+        st.beginGroup("folderview2")
+        data["folderViews"] = {k: _enc(st.value(k)) for k in st.allKeys()}
+        st.endGroup()
+    if extra:
+        data["extra"] = {k: _enc(st.value(k)) for k in st.allKeys()
+                         if "/" not in k and k not in DEFAULTS and k not in STATE_KEYS}
+        for k in st.allKeys():                       # weitere Gruppen (z. B. eigene Kontextmenü-Einträge)
+            g = k.split("/", 1)[0]
+            if "/" in k and g != "folderview2":
+                data["extra"][k] = _enc(st.value(k))
+    return data
+
+
+def _fit_value(key, value):
+    """Werte von einem anderen Rechner anpassen: fehlende Ordner überspringen, Typ wie in den Vorgaben."""
+    d = DEFAULTS[key]
+    v = _dec(value)
+    try:
+        if isinstance(d, bool):
+            v = v if isinstance(v, bool) else str(v).lower() in ("1", "true", "yes")
+        elif isinstance(d, int):
+            v = int(v)
+        elif isinstance(d, float):
+            v = float(v)
+    except (TypeError, ValueError):
+        return None
+    if key == "startFolder" and v and not os.path.isdir(os.path.expanduser(str(v))):
+        return None
+    return v
+
+
+def settings_apply(cfg, data, options=True, views=True, extra=True, replace_views=False):
+    st = cfg.s
+    n = 0
+    if options:
+        for k, v in (data.get("options") or {}).items():
+            if k in DEFAULTS and k not in STATE_KEYS:
+                v = _fit_value(k, v)
+                if v is not None:
+                    cfg[k] = v
+                    n += 1
+    if views and "folderViews" in data:
+        if replace_views:
+            st.remove("folderview2")
+        for k, v in data["folderViews"].items():
+            st.setValue("folderview2/" + k, _dec(v))
+            n += 1
+    if extra:
+        for k, v in (data.get("extra") or {}).items():
+            st.setValue(k, _dec(v))
+            n += 1
+    st.sync()
+    return n
+
+
+def read_settings_file(path):
+    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    if not isinstance(data, dict) or "options" not in data:
+        raise ValueError("Keine Neo-Explorer-Einstellungsdatei")
+    return data
+
+
+def write_settings_file(path, data):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def backup_settings(cfg, why="vor-import"):
+    """Alten Stand sichern, bevor etwas überschrieben wird (es bleiben die letzten 15 Sicherungen)."""
+    f = BACKUP_DIR / f"{why}-{QDateTime.currentDateTime().toString('yyyy-MM-dd_HH-mm-ss')}.neoexplorer.json"
+    write_settings_file(f, settings_snapshot(cfg))
+    old = sorted(BACKUP_DIR.glob("*.neoexplorer.json"), key=lambda p: p.stat().st_mtime)
+    for p in old[:-15]:
+        try:
+            p.unlink()
+        except OSError:
+            pass
+    return f
+
+
+def _profile_file(name):
+    safe = re.sub(r'[/\\:*?"<>|]+', "_", name).strip() or "Profil"
+    return PROFILE_DIR / f"{safe}.json"
+
+
+def list_profiles():
+    out = []
+    for f in sorted(PROFILE_DIR.glob("*.json"), key=lambda p: p.stem.lower()):
+        try:
+            d = json.loads(f.read_text(encoding="utf-8"))
+            out.append((d.get("profile") or f.stem, f, bool(d.get("withViews"))))
+        except (OSError, ValueError):
+            continue
+    return out
+
+
+def save_profile(cfg, name, with_views=False):
+    data = settings_snapshot(cfg, views=with_views, extra=False)
+    data.update(profile=name, withViews=with_views)
+    write_settings_file(_profile_file(name), data)
+
+
+def activate_profile(cfg, name):
+    for pname, f, _v in list_profiles():
+        if pname == name:
+            data = read_settings_file(f)
+            settings_apply(cfg, data, views=bool(data.get("withViews")), extra=False, replace_views=True)
+            cfg["activeProfile"] = name
+            cfg.s.sync()
+            return True
+    return False
+
+
+def reload_all_windows():
+    for w in explorers():
+        try:
+            w.apply_settings()
+            if hasattr(w, "set_view_mode"):
+                w.load_tab(w.tabbar.currentIndex())
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def settings_cli(argv):
+    """neoexplorer --export DATEI | --import DATEI [--ohne-ansichten] | --profile | --profil NAME (ohne Fenster)."""
+    cfg = Config()
+
+    def arg_after(flag):
+        for i, a in enumerate(argv):
+            if a == flag and i + 1 < len(argv):
+                return argv[i + 1]
+            if a.startswith(flag + "="):
+                return a.split("=", 1)[1]
+        return None
+    views = "--ohne-ansichten" not in argv
+    if any(a == "--export" or a.startswith("--export=") for a in argv):
+        target = arg_after("--export") or "neoexplorer-einstellungen.neoexplorer.json"
+        write_settings_file(target, settings_snapshot(cfg, views=views))
+        print(f"Einstellungen exportiert: {os.path.abspath(target)}")
+        return 0
+    if any(a == "--import" or a.startswith("--import=") for a in argv):
+        src = arg_after("--import")
+        try:
+            data = read_settings_file(src)
+        except (OSError, ValueError, TypeError) as e:
+            print(f"Import fehlgeschlagen: {e}", file=sys.stderr)
+            return 1
+        b = backup_settings(cfg)
+        settings_apply(cfg, data, views=views)
+        print(f"Einstellungen übernommen (alter Stand gesichert: {b})")
+        _notify_reload()
+        return 0
+    if "--profile" in argv:
+        act = cfg["activeProfile"]
+        for name, _f, _v in list_profiles():
+            print(("* " if name == act else "  ") + name)
+        return 0
+    return None
+
+
+def _notify_reload():
+    busctl = shutil.which("busctl")
+    if busctl:
+        subprocess.run([busctl, "--user", "--timeout=3", "call", BUS_NAME, "/", BUS_NAME, "Reload"],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=4)
+
+
+def take_profile_arg(args):
+    """--profil NAME bzw. --profil=NAME aus den Argumenten nehmen."""
+    rest, name, skip = [], None, False
+    for i, a in enumerate(args):
+        if skip:
+            skip = False
+            continue
+        if a == "--profil" and i + 1 < len(args):
+            name, skip = args[i + 1], True
+        elif a.startswith("--profil="):
+            name = a.split("=", 1)[1]
+        else:
+            rest.append(a)
+    return name, rest
+
+
 def explorers():
     return [w for w in QApplication.topLevelWidgets() if isinstance(w, Explorer)]
 
@@ -11764,6 +12242,13 @@ def quit_all():
 def show_for_args(args):
     """Aufruf mit Kommandozeilen-Argumenten (auch über D-Bus von einem zweiten Start) – Fenster sofort zeigen.
     Ein unsichtbar bereitgehaltenes Fenster wird wiederverwendet."""
+    prof, args = take_profile_arg(list(args))
+    if prof:
+        cfg = Config()
+        if prof != cfg["activeProfile"] and any(n == prof for n, _f, _v in list_profiles()):
+            backup_settings(cfg, "vor-profilwechsel")
+        if activate_profile(cfg, prof):
+            reload_all_windows()
     start, net, select = parse_args(args)
     parked = next((w for w in explorers() if getattr(w, "_parked", False) and not w.isVisible()), None)
     if parked is not None:
@@ -11828,6 +12313,10 @@ def register_instance():
         @Slot()
         def Quit(self):
             QTimer.singleShot(0, quit_all)
+
+        @Slot()
+        def Reload(self):
+            QTimer.singleShot(0, reload_all_windows)
 
     bus = QDBusConnection.sessionBus()
     if not bus.isConnected():
@@ -11952,6 +12441,9 @@ def register_file_manager():
 
 
 def main():
+    rc = settings_cli(sys.argv[1:])
+    if rc is not None:
+        sys.exit(rc)
     try:
         cfg = Config()
         wayland_blur = cfg["glassBackend"] == "wayland" and kwindoweffects() is not None
