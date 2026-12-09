@@ -70,7 +70,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QColo
 
 APP_NAME = "Neo Explorer"
 APP_ID = "neoexplorer"
-VERSION = "1.3.33"
+VERSION = "1.3.34"
 
 LOCALE = QLocale(QLocale.German, QLocale.Germany)
 MIME_DB = QMimeDatabase()
@@ -715,7 +715,8 @@ QTreeView#details, QListView#icons { background: %(base)s; border: none; outline
 QTreeView#details::item { height: %(row)spx; border: none; }
 QTreeView#details::item:hover, QListView#icons::item:hover { background: %(hover)s; }
 QTreeView#details::item:selected, QListView#icons::item:selected { background: %(sel)s; color: %(textStrong)s; }
-QTreeView#details[dimsel="true"]::item:selected, QListView#icons[dimsel="true"]::item:selected { background: %(selDim)s; color: %(text)s; }
+QTreeView#details[dimsel="true"]::item:selected { background: %(selDim)s; color: %(text)s; }
+QListView#icons[dimsel="true"]::item:selected { background: %(selDim)s; color: %(text)s; border: 1px solid %(selDimEdge)s; }
 QListView#icons::item { border-radius: 6px; padding: 4px; }
 QColumnView#columns, QColumnView#columns QListView { background: %(base)s; border: none; outline: 0; }
 QColumnView#columns QListView { border-right: 1px solid %(divider)s; }
@@ -736,7 +737,7 @@ QListWidget#drives, QListWidget#pcfolders { background: %(base)s; border: none; 
 QListWidget#pcfolders::item { border-radius: 6px; padding: 4px; }
 QListWidget#pcfolders::item:hover { background: %(hover)s; }
 QListWidget#pcfolders::item:selected { background: %(sel)s; color: %(text)s; }
-QListWidget#pcfolders[dimsel="true"]::item:selected { background: %(selDim)s; }
+QListWidget#pcfolders[dimsel="true"]::item:selected { background: %(selDim)s; border: 1px solid %(selDimEdge)s; }
 QLabel#section { font-weight: bold; padding: 6px 2px 2px 2px; }
 QWidget#drivespage { background: %(base)s; }
 QWidget#statusbar { background: %(statusbg)s; }
@@ -809,13 +810,29 @@ def light_icon(*names):
                         return ic
     return theme_icon(*names)
 
+def tinted_icon(icon, color, size=32):
+    """Symbol einfarbig einfärben (z. B. Neo11-Silber)."""
+    pm = icon.pixmap(size, size)
+    if pm.isNull():
+        return icon
+    out = QPixmap(pm.size())
+    out.setDevicePixelRatio(pm.devicePixelRatio())
+    out.fill(Qt.transparent)
+    p = QPainter(out)
+    p.drawPixmap(0, 0, pm)
+    p.setCompositionMode(QPainter.CompositionMode_SourceIn)
+    p.fillRect(out.rect(), QColor(color))
+    p.end()
+    return QIcon(out)
+
+
 def sel_dim(sel):
     """Blasse Markierung für Listen ohne Fokus (wie Windows: grau statt kräftig)."""
     m = re.match(r"rgba\((\d+),(\d+),(\d+),([\d.]+)\)", str(sel).replace(" ", ""))
     if m:
         r, g, b, a = m.groups()
         grey = (int(r) + int(g) + int(b)) // 3
-        return f"rgba({grey},{grey},{grey},{float(a) * 0.5:.3f})"
+        return f"rgba({grey},{grey},{grey},{float(a) * 0.4:.3f})"
     q = QColor(sel)
     q.setAlphaF(q.alphaF() * 0.5)
     return f"rgba({q.red()},{q.green()},{q.blue()},{q.alphaF():.3f})"
@@ -4424,6 +4441,11 @@ class CopyEngine(QThread):
             h = self._copy_stream(sp, dp, size, h)
             copy_meta(sp, dp, res)
         s["files_done"] += 1
+        if h is None and self.verify:              # „Prüfen“ erst während dieser Datei eingeschaltet
+            got = file_hash(sp, self)
+            if got is None:
+                raise CancelTask() if self.cancel_task else SkipFile()
+            h = got
         if h is not None:
             s["verifying"] = True
             self._emit(True)
@@ -4973,8 +4995,12 @@ class CopyWindow(QDialog):
         self.adjustSize()
 
     def _verify_toggled(self, on):
+        """Gilt sofort – auch für die Datei, die gerade kopiert wird (sie wird danach geprüft)."""
         self.engine.verify = on
         self.ex.cfg["copyVerify"] = on
+        snap = self.engine._snap
+        if snap and snap.get("bytes_total"):
+            snap["verify_total"] = snap["bytes_total"] if on else snap.get("verify_done", 0)
 
     def _on_top_toggled(self, on):
         self.ex.cfg["copyOnTop"] = on
@@ -7674,6 +7700,7 @@ class OptionsDialog(QDialog):
         self.resize(760, 640)
         lay = QVBoxLayout(self)
         self.tabs = tabs = QTabWidget()
+        tabs.setUsesScrollButtons(False)       # alle Reiter sichtbar (sonst lag „Über“ außerhalb)
         lay.addWidget(tabs)
         get = self.get
 
@@ -10400,6 +10427,9 @@ class Explorer(QMainWindow):
 
     def changeEvent(self, e):
         super().changeEvent(e)
+        if e.type() == QEvent.ActivationChange and hasattr(self, "details"):
+            # anderes Fenster aktiv → Markierung blass; zurück → wieder kräftig
+            self._focus_dim(None, QApplication.focusWidget() if self.isActiveWindow() else None)
         if e.type() == QEvent.WindowStateChange and getattr(self, "btn_max", None):
             maxed = self.isMaximized()
             self.btn_max.setText("\u2750" if maxed else "\u25a1")
@@ -10544,10 +10574,11 @@ class Explorer(QMainWindow):
         self.update_action = more.addAction(theme_icon("system-software-update", "update-none"), "Update verfügbar",
                                             lambda: self.show_options("Über"))
         self.update_action.setVisible(False)
-        self._act(more, "help-about|documentinfo", "Über Neo Explorer", lambda: self.show_options("Über"))
         prof_menu = more.addMenu("Profil")
         prof_menu.aboutToShow.connect(lambda m=prof_menu: self._fill_profile_menu(m))
-        self._act(more, "help-about", f"Über {APP_NAME}", self.about)
+        about = more.addAction(tinted_icon(theme_icon("help-about", "documentinfo"), "#c9ced6"), f"Über {APP_NAME}",
+                               lambda: self.show_options("Über"))
+        about.setIconVisibleInMenu(True)
         self._act(more, "application-exit", f"{APP_NAME} beenden", quit_all, shortcut="Ctrl+Q")
         lay.addWidget(self._button("view-more-horizontal-symbolic|overflow-menu|application-menu", "Mehr", "Weitere Optionen", menu=more))
         lay.addStretch(1)
@@ -11303,7 +11334,7 @@ class Explorer(QMainWindow):
         c.update(field_styles(cfg, c))
         app = QApplication.instance()
         app.setPalette(make_palette(c, light))
-        c["selDim"] = sel_dim(c["sel"])
+        c["selDim"], c["selDimEdge"] = sel_dim(c["sel"]), "rgba(128,128,128,0.45)"
         app.setStyleSheet(STYLE % c + slider_qss(cfg, c))
 
         # Option: dunkler Rahmen, aber helle Listen links und rechts
@@ -11320,7 +11351,7 @@ class Explorer(QMainWindow):
                       divider=lc["border"] if cfg["dividers"] else "transparent")
             lc.update(style_extras(cfg, True, cfg["fontSize"]))
             lc.update(field_styles(cfg, lc))
-            lc["selDim"] = sel_dim(lc["sel"])
+            lc["selDim"], lc["selDimEdge"] = sel_dim(lc["sel"]), "rgba(128,128,128,0.45)"
         else:
             lc = c
         self.pane_colors = lc
@@ -13240,7 +13271,10 @@ class Explorer(QMainWindow):
     def drop_action_for(self, mime, target):
         """Gleiches Laufwerk = Verschieben, anderes = Kopieren; Strg = Kopieren, Umschalt = Verschieben,
         Alt bzw. Strg+Umschalt = Verknüpfung."""
-        mods = QGuiApplication.keyboardModifiers()
+        # Tastenzustand direkt abfragen: beim Ziehen kommen keine Tasten-Ereignisse an, keyboardModifiers()
+        # blieb dann auf dem alten Stand („Kopieren“ hing nach dem Loslassen von Strg)
+        mods = QGuiApplication.queryKeyboardModifiers()
+        self._hint_ctx = (mime, target)
         if mods & Qt.AltModifier or (mods & Qt.ControlModifier and mods & Qt.ShiftModifier):
             return Qt.LinkAction
         if mods & Qt.ControlModifier:
@@ -13273,11 +13307,39 @@ class Explorer(QMainWindow):
         else:
             wp = self.mapFromGlobal(QCursor.pos())
         hint.place(wp)
+        self._hint_action = action
+        t = getattr(self, "_hint_timer", None)
+        if t is None:
+            t = self._hint_timer = QTimer(self)
+            t.setInterval(120)
+            t.timeout.connect(self._hint_poll)
+        if not t.isActive():
+            t.start()
+
+    def _hint_poll(self):
+        """Strg/Umschalt/Alt ohne Mausbewegung: Hinweis trotzdem umstellen."""
+        hint = getattr(self, "_drag_hint", None)
+        ctx = getattr(self, "_hint_ctx", None)
+        if hint is None or not hint.isVisible() or ctx is None:
+            self._hint_timer.stop()
+            return
+        mime, target = ctx
+        try:
+            action = self.drop_action_for(mime, target)
+        except RuntimeError:                       # Ziehen vorbei, Daten schon weg
+            self._hint_timer.stop()
+            return
+        if action != self._hint_action and action in DragHint.ICONS:
+            self._hint_action = action
+            hint.set_hint(action, title_for(target) if target else "")
 
     def hide_drag_hint(self):
         lab = getattr(self, "_drag_hint", None)
         if lab is not None and lab.isVisible():
             lab.hide()
+        t = getattr(self, "_hint_timer", None)
+        if t is not None:
+            t.stop()
 
     def _file_views(self):
         out = [self.details, self.icons]
