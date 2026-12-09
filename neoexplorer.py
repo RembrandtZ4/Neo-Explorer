@@ -70,7 +70,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QColo
 
 APP_NAME = "Neo Explorer"
 APP_ID = "neoexplorer"
-VERSION = "1.3.28"
+VERSION = "1.3.29"
 
 LOCALE = QLocale(QLocale.German, QLocale.Germany)
 MIME_DB = QMimeDatabase()
@@ -434,12 +434,12 @@ DEFAULTS = {
     "uniformTiles": True,       # alle Kacheln gleich hohe Bildfläche – Namen stehen auf einer Linie
     "imageFit": "fit",          # Bilder in der Kachel: fit (ganz, freie Ränder) | bars (schwarze Balken) | fill (Ausschnitt)      # Raster an die Form der Vorschaubilder anpassen (Videoordner: 16:9 statt quadratisch)
     "netThumbnails": False,
-    "netMedia": False,
-    "kioCopy": True,
+    "netMedia": False,          # Länge/Abmessungen/Interpret auch auf Netzlaufwerken (liest jede Datei an)
+    "kioCopy": False,           # Netzlaufwerke direkt über KIO kopieren (Test – fällt sonst automatisch zurück)
     "updateChannel": "stable",  # Updates: "stable" = nur Releases, "beta" = jede Version auf main
     "updateAuto": True,         # beim Start höchstens einmal am Tag prüfen
     "updateLast": 0,
-    "dragExpandDelay": 700,     # ms: Ordner in der Navigation klappt beim Ziehen darüber auf            # Netzlaufwerke direkt über KIO kopieren (schneller als über kio-fuse)          # Länge/Abmessungen/Interpret auch auf Netzlaufwerken auslesen (liest jede Datei an)
+    "dragExpandDelay": 700,     # ms: Ordner in der Navigation klappt beim Ziehen darüber auf
     "confirmTrash": False,
     "statusBar": True,
     "previewPane": False,
@@ -4111,6 +4111,10 @@ def plain_error(e):
     return f"{text} ({e.strerror or e})" if text else str(e)
 
 
+class KioStalled(Exception):
+    pass
+
+
 class CopyEngine(QThread):
     """Arbeitet eine Warteschlange von Kopier-/Verschiebeaufträgen nacheinander ab."""
     status = Signal(dict)
@@ -4349,8 +4353,17 @@ class CopyEngine(QThread):
         s.update(name=os.path.basename(sp), src=sp, file_done=0, file_total=size, verifying=False)
         self._emit(True)
         h = hashlib.blake2b(digest_size=32) if self.verify else None
-        if self.kio_direct and (kiofuse_match(sp) or kiofuse_match(dp)) and KIOCLIENT and kio_url(dp if kiofuse_match(dp) else sp):
-            self._copy_kio(sp, dp, size)
+        use_kio = self.kio_direct and (kiofuse_match(sp) or kiofuse_match(dp)) and KIOCLIENT and \
+            kio_url(dp if kiofuse_match(dp) else sp)
+        if use_kio:
+            try:
+                self._copy_kio(sp, dp, size)
+            except KioStalled:                     # KIO kommt nicht in Gang → wie bisher über kio-fuse kopieren
+                use_kio = False
+                self.kio_direct = False            # für den Rest dieses Auftrags nicht nochmal versuchen
+                s["bytes_done"] -= s["file_done"]
+                s["file_done"] = 0
+        if use_kio:
             if h is not None:                      # Prüfsumme der Quelle für den Vergleich danach
                 got = file_hash(sp, self)
                 if got is None:
@@ -4438,10 +4451,9 @@ class CopyEngine(QThread):
         s = self._snap
         src = kio_url(sp) if kiofuse_match(sp) else QUrl.fromLocalFile(sp).toString(QUrl.FullyEncoded)
         dst = kio_url(dp) if kiofuse_match(dp) else QUrl.fromLocalFile(dp).toString(QUrl.FullyEncoded)
-        env = dict(os.environ)
-        env["QT_QPA_PLATFORM"] = "offscreen"      # kein Fenster, keine Rückfragen
-        proc = subprocess.Popen([KIOCLIENT, "--noninteractive", "copy", "--overwrite", src, dst],
-                                stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, env=env)
+        proc = subprocess.Popen([KIOCLIENT, "--noninteractive", "--overwrite", "copy", src, dst],
+                                stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        t_start = time.monotonic()
         base = s["bytes_done"]
         local_dst = not kiofuse_match(dp)
         stopped = False
@@ -4482,6 +4494,15 @@ class CopyEngine(QThread):
                                 pass
                         track.setdefault("rbase", rc)
                         done = rc - track["rbase"]
+                if size and done < 64 * 1024 and time.monotonic() - t_start > 8:
+                    proc.kill()                    # nach 8 s kaum etwas übertragen: KIO hängt (z. B. Anmeldung)
+                    proc.wait()
+                    if local_dst:
+                        try:
+                            os.remove(dp)
+                        except OSError:
+                            pass
+                    raise KioStalled()
                 done = max(s["file_done"], min(max(0, done), max(0, size - 1)))
                 s["bytes_done"] = base + done
                 s["file_done"] = done
@@ -7897,7 +7918,8 @@ class OptionsDialog(QDialog):
                                                        ("system", "KDE-Systemanzeige (Benachrichtigung)")]))
         f.addRow("", check("copyQueue", "Neue Aufträge in die Warteschlange stellen"))
         f.addRow("Prüfen:", check("copyVerify", "Nach dem Kopieren prüfen (Prüfsumme von der Platte)"))
-        f.addRow("Netzwerk:", check("kioCopy", "Netzlaufwerke direkt über KDE (KIO) kopieren – so schnell wie Dolphin"))
+        f.addRow("Netzwerk:", check("kioCopy", "Netzlaufwerke direkt über KDE (KIO) kopieren – Test; klappt es nicht, "
+                                               "wird automatisch normal kopiert"))
         f.addRow("", dim("Die KDE-Systemanzeige nutzt kioclient. Prüfen, Pause und Warteschlange gibt es nur im eigenen Fenster."))
         f.addRow("Balken:", check("copyBarLikeDrive", "Wie die Speicherbalken unter „Dieser PC“ (Höhe, Farbe, Ecken)"))
         f.addRow("Gesamt – Höhe:", slider("copyBarHeight", 2, 24))
