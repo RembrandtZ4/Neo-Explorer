@@ -70,7 +70,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QColo
 
 APP_NAME = "Neo Explorer"
 APP_ID = "neoexplorer"
-VERSION = "1.3.31"
+VERSION = "1.3.32"
 
 LOCALE = QLocale(QLocale.German, QLocale.Germany)
 MIME_DB = QMimeDatabase()
@@ -435,7 +435,7 @@ DEFAULTS = {
     "imageFit": "fit",          # Bilder in der Kachel: fit (ganz, freie Ränder) | bars (schwarze Balken) | fill (Ausschnitt)      # Raster an die Form der Vorschaubilder anpassen (Videoordner: 16:9 statt quadratisch)
     "netThumbnails": False,
     "netMedia": False,          # Länge/Abmessungen/Interpret auch auf Netzlaufwerken (liest jede Datei an)
-    "kioCopy": False,           # Netzlaufwerke direkt über KIO kopieren (Test – fällt sonst automatisch zurück)
+    "kioCopy": True,            # Netzlaufwerke direkt über KIO kopieren (wie Dolphin; fällt bei Problemen automatisch zurück)
     "updateChannel": "stable",  # Updates: "stable" = nur Releases, "beta" = jede Version auf main
     "updateAuto": True,         # beim Start höchstens einmal am Tag prüfen
     "updateLast": 0,
@@ -7942,8 +7942,8 @@ class OptionsDialog(QDialog):
                                                        ("system", "KDE-Systemanzeige (Benachrichtigung)")]))
         f.addRow("", check("copyQueue", "Neue Aufträge in die Warteschlange stellen"))
         f.addRow("Prüfen:", check("copyVerify", "Nach dem Kopieren prüfen (Prüfsumme von der Platte)"))
-        f.addRow("Netzwerk:", check("kioCopy", "Netzlaufwerke direkt über KDE (KIO) kopieren – Test; klappt es nicht, "
-                                               "wird automatisch normal kopiert"))
+        f.addRow("Netzwerk:", check("kioCopy", "Netzlaufwerke direkt über KDE (KIO) kopieren – so schnell wie Dolphin; "
+                                               "klappt es nicht, wird automatisch normal kopiert"))
         f.addRow("", dim("Die KDE-Systemanzeige nutzt kioclient. Prüfen, Pause und Warteschlange gibt es nur im eigenen Fenster."))
         f.addRow("Balken:", check("copyBarLikeDrive", "Wie die Speicherbalken unter „Dieser PC“ (Höhe, Farbe, Ecken)"))
         f.addRow("Gesamt – Höhe:", slider("copyBarHeight", 2, 24))
