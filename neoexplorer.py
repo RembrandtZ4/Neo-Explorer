@@ -2,6 +2,38 @@
 # Neo Explorer – Dateimanager im Stil des Windows-11-Explorers für KDE Plasma
 # Copyright (C) 2026 RembrandtZ4 – GPL-3.0-or-later
 
+import os as _os
+import sys as _sys
+
+BUS_NAME = "de.rembrandtz4.NeoExplorer"
+
+
+def _hand_over():
+    """Läuft Neo Explorer schon (auch unsichtbar im Hintergrund), den Aufruf dorthin weiterreichen –
+    das Fenster erscheint dann sofort, ohne Python und Qt ein zweites Mal zu laden."""
+    if __name__ != "__main__" or any(a in ("--dbus", "--hintergrund", "--neu") for a in _sys.argv[1:]):
+        return
+    import shutil as _sh
+    import subprocess as _sp
+    busctl = _sh.which("busctl")
+    if not busctl:
+        return
+    args = []
+    for a in _sys.argv[1:]:
+        if not a.startswith("-") and "://" not in a and ":" not in a.split("/")[0]:
+            a = _os.path.abspath(_os.path.expanduser(a))
+        args.append(a)
+    try:
+        r = _sp.run([busctl, "--user", "--timeout=3", "call", BUS_NAME, "/", BUS_NAME, "Open", "as",
+                     str(len(args)), *args], stdout=_sp.DEVNULL, stderr=_sp.DEVNULL, timeout=4)
+    except (OSError, _sp.SubprocessError):
+        return
+    if r.returncode == 0:
+        _sys.exit(0)
+
+
+_hand_over()
+
 import ctypes
 import ctypes.util
 import fnmatch
@@ -32,7 +64,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComb
 
 APP_NAME = "Neo Explorer"
 APP_ID = "neoexplorer"
-VERSION = "1.3.17"
+VERSION = "1.3.18"
 
 LOCALE = QLocale(QLocale.German, QLocale.Germany)
 MIME_DB = QMimeDatabase()
@@ -264,6 +296,8 @@ DEFAULTS = {
     "foldersFirst": True,
     "thumbnails": True,
     "windowInProcess": True,    # neues Fenster / Tab herausziehen im laufenden Programm (schnell)
+    "keepRunning": True,        # nach dem letzten Fenster unsichtbar weiterlaufen → neue Fenster sofort
+    "autostartBackground": False,  # bei der Anmeldung schon im Hintergrund starten
     "iconGapX": 24,             # Abstand zwischen Symbolen waagrecht (große Symbole, Galerie-Raster)
     "iconGapY": 8,              # … und senkrecht
     "iconFitAspect": True,      # Raster an die Form der Vorschaubilder anpassen (Videoordner: 16:9 statt quadratisch)
@@ -1065,7 +1099,62 @@ class ThemeFiles:  # noqa: D101
             return
         self.theme, self.files, self.cache = theme, {}, {}
         if theme:
+            if self._from_cache(theme):
+                return
+            self._used = []
             self._load(theme)
+            self._to_cache(theme)
+
+    # Das Durchsuchen eines großen Symbolpakets (Win11: Zehntausende Dateien) kostete bei jedem Start ~0,4 s.
+    # Das Ergebnis wird deshalb gespeichert und nur neu ermittelt, wenn sich am Paket etwas geändert hat.
+    def _cache_file(self, theme):
+        key = hashlib.md5(f"{theme}|{self.inherit}|{self.prefixes}".encode()).hexdigest()[:12]
+        return os.path.join(QStandardPaths.writableLocation(QStandardPaths.GenericCacheLocation),
+                            "neoexplorer", f"icons-{key}.json")
+
+    @staticmethod
+    def _signature(bases):
+        sig = []
+        for b in bases:
+            for p in [b, os.path.join(b, "index.theme"), os.path.join(b, "icon-theme.cache")]:
+                try:
+                    sig.append([p, os.stat(p).st_mtime_ns])
+                except OSError:
+                    sig.append([p, 0])
+            try:
+                with os.scandir(b) as it:
+                    for e in it:
+                        if e.is_dir():
+                            sig.append([e.path, e.stat().st_mtime_ns])
+                            with os.scandir(e.path) as it2:          # zweite Ebene (z. B. 48/apps)
+                                for e2 in it2:
+                                    if e2.is_dir():
+                                        sig.append([e2.path, e2.stat().st_mtime_ns])
+            except OSError:
+                pass
+        return sorted(sig)
+
+    def _from_cache(self, theme):
+        try:
+            with open(self._cache_file(theme)) as f:
+                data = json.load(f)
+            if data.get("v") != 1 or data.get("sig") != self._signature(data.get("bases", [])):
+                return False
+            self.files = {k: [tuple(x) for x in v] for k, v in data["files"].items()}
+            return True
+        except (OSError, ValueError, KeyError, TypeError):
+            return False
+
+    def _to_cache(self, theme):
+        try:
+            fn = self._cache_file(theme)
+            os.makedirs(os.path.dirname(fn), exist_ok=True)
+            bases = getattr(self, "_used", [])
+            with open(fn + ".tmp", "w") as f:
+                json.dump({"v": 1, "bases": bases, "sig": self._signature(bases), "files": self.files}, f)
+            os.replace(fn + ".tmp", fn)
+        except OSError:
+            pass
 
     @staticmethod
     def _bases(theme):
@@ -1084,6 +1173,7 @@ class ThemeFiles:  # noqa: D101
             return
         seen.add(theme)
         bases = self._bases(theme)
+        getattr(self, "_used", []).extend(bases)
         inherits = []
         for base in bases:
             idx = os.path.join(base, "index.theme")
@@ -3069,6 +3159,8 @@ class MetaCache(QObject):
     """Ordnergrößen und Medien-Infos im Hintergrund ermitteln und merken."""
     updated = Signal(str)
 
+    START_DELAY = 1.5      # Sekunden nach Programmstart: erst das Fenster aufbauen, dann Ordner durchzählen
+
     def __init__(self):
         super().__init__()
         self.data, self.pending = {}, set()
@@ -3076,6 +3168,9 @@ class MetaCache(QObject):
         self.pool.setMaxThreadCount(2)
         self.signals = MetaSignals()
         self.signals.ready.connect(self._ready)
+        self.born = time.monotonic()
+        self.held = []
+        self._hold_timer = None
 
     def get(self, path, kind):
         key = (path, kind)
@@ -3083,8 +3178,23 @@ class MetaCache(QObject):
             return self.data[key]
         if key not in self.pending:
             self.pending.add(key)
-            self.pool.start(MetaJob(path, kind, self.signals))
+            wait = self.START_DELAY - (time.monotonic() - self.born)
+            if wait > 0:
+                # Beim Start zurückhalten: das Durchzählen (os.walk) bremst über den Python-GIL den Fensteraufbau
+                self.held.append(key)
+                if not self._hold_timer:
+                    self._hold_timer = True
+                    QTimer.singleShot(int(wait * 1000) + 10, self._release)
+            else:
+                self.pool.start(MetaJob(path, kind, self.signals))
         return None
+
+    def _release(self):
+        self._hold_timer = False
+        held, self.held = self.held, []
+        for path, kind in held:
+            if (path, kind) in self.pending:
+                self.pool.start(MetaJob(path, kind, self.signals))
 
     def _ready(self, path, kind, val):
         self.pending.discard((path, kind))
@@ -3095,6 +3205,7 @@ class MetaCache(QObject):
         self.pool.clear()
         self.data.clear()
         self.pending.clear()
+        self.held = []
 
 
 class NeoFS(QFileSystemModel):
@@ -4571,12 +4682,27 @@ class SidebarDelegate(QStyledItemDelegate):
 
 # ── Vorschaufenster ───────────────────────────────────────────────────────────
 
+# QtMultimedia erst beim ersten Abspielen laden: das Anlegen von Wiedergabe/Videofläche (FFmpeg, Grafik)
+# kostete beim Start über eine Sekunde, obwohl die meisten Sitzungen nie etwas abspielen
 try:
-    from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
-    from PySide6.QtMultimediaWidgets import QVideoWidget
-    HAS_MULTIMEDIA = True
-except ImportError:          # Paket qt6-multimedia fehlt – Vorschau dann nur als Standbild
+    import importlib.util as _ilu
+    HAS_MULTIMEDIA = bool(_ilu.find_spec("PySide6.QtMultimedia") and _ilu.find_spec("PySide6.QtMultimediaWidgets"))
+except (ImportError, ValueError):     # Paket qt6-multimedia fehlt – Vorschau dann nur als Standbild
     HAS_MULTIMEDIA = False
+_MM = {}
+
+
+def mm():
+    """QtMultimedia-Klassen (QMediaPlayer, QAudioOutput, QVideoWidget) bei Bedarf laden."""
+    if not _MM:
+        from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
+        from PySide6.QtMultimediaWidgets import QVideoWidget
+        _MM.update(QAudioOutput=QAudioOutput, QMediaPlayer=QMediaPlayer, QVideoWidget=QVideoWidget)
+    return _MM
+
+
+def _playing(player):
+    return player is not None and player.playbackState() == mm()["QMediaPlayer"].PlaybackState.PlayingState
 
 HAS_PDFTOPPM = shutil.which("pdftoppm")
 HAS_PDFINFO = shutil.which("pdfinfo")
@@ -4708,10 +4834,7 @@ class PreviewPane(QWidget):
         self.text.setLineWrapMode(QPlainTextEdit.NoWrap)
         self.stack.addWidget(self.text)
         self.player = None
-        self.video = None
-        if HAS_MULTIMEDIA:
-            self.video = QVideoWidget()
-            self.stack.addWidget(self.video)
+        self.video = None            # Videofläche entsteht erst beim ersten Abspielen (schnellerer Start)
         lay.addWidget(self.stack, 1)
         # Bedienleiste (Abspielen / PDF-Seiten)
         self.controls = QWidget()
@@ -4768,8 +4891,7 @@ class PreviewPane(QWidget):
 
     def _update_icons(self):
         col = self.palette().color(self.foregroundRole())
-        self.btn_play.setIcon(self._glyph("pause" if self.player and self.player.playbackState()
-                                          == QMediaPlayer.PlayingState else "play", col))
+        self.btn_play.setIcon(self._glyph("pause" if _playing(self.player) else "play", col))
         self.btn_mute.setIcon(self._glyph("mute" if self.btn_mute.isChecked() else "sound", col))
 
     @staticmethod
@@ -4961,8 +5083,12 @@ class PreviewPane(QWidget):
 
     def _ensure_player(self):
         if self.player is None:
-            self.player = QMediaPlayer(self)
-            self.audio = QAudioOutput(self)
+            m = mm()
+            if self.video is None:
+                self.video = m["QVideoWidget"]()
+                self.stack.addWidget(self.video)
+            self.player = m["QMediaPlayer"](self)
+            self.audio = m["QAudioOutput"](self)
             self.player.setAudioOutput(self.audio)
             self.player.setVideoOutput(self.video)
             self.player.durationChanged.connect(lambda d: self.pos.setRange(0, int(d)))
@@ -4994,7 +5120,7 @@ class PreviewPane(QWidget):
         self._update_icons()
 
     def toggle_play(self):
-        if self.player is not None and self.player.playbackState() == QMediaPlayer.PlayingState:
+        if _playing(self.player):
             self.player.pause()
         else:
             self.play()
@@ -6587,6 +6713,8 @@ class OptionsDialog(QDialog):
         f.addRow("Suche:", check("searchSub", "Suche schließt Unterordner ein"))
         f.addRow("Tabs:", check("tabDragOut", "Tab herausziehen öffnet ein eigenes Fenster"))
         f.addRow("", check("windowInProcess", "Neue Fenster im laufenden Programm öffnen (schneller)"))
+        f.addRow("Start:", check("keepRunning", "Im Hintergrund bereithalten – neue Fenster öffnen sofort"))
+        f.addRow("", check("autostartBackground", "Schon bei der Anmeldung im Hintergrund starten"))
         f.addRow("Markieren:", check("checkBoxes", "Kontrollkästchen zum Markieren anzeigen"))
         f.addRow("Ziehen:", check("dragHint", "Hinweis beim Ziehen („Nach … kopieren / verschieben“)"))
         f.addRow("Löschen:", check("confirmTrash", "Vor dem Verschieben in den Papierkorb nachfragen"))
@@ -7489,6 +7617,7 @@ class Explorer(QMainWindow):
         self._act(more, "document-properties", "Eigenschaften", self.properties, shortcut="Alt+Return")
         self._act(more, "configure|settings-configure", "Optionen", self.show_options, shortcut="Ctrl+,")
         self._act(more, "help-about", f"Über {APP_NAME}", self.about)
+        self._act(more, "application-exit", f"{APP_NAME} beenden", quit_all, shortcut="Ctrl+Q")
         lay.addWidget(self._button("view-more-horizontal-symbolic|overflow-menu|application-menu", "Mehr", "Weitere Optionen", menu=more))
         lay.addStretch(1)
         self.btn_preview = self._button("view-split-left-right|view-preview", "Vorschau", "Vorschaufenster (Alt+P)",
@@ -8104,6 +8233,7 @@ class Explorer(QMainWindow):
             fader.enabled = cfg["scrollAutoHide"]
         if hasattr(self, "views"):
             QTimer.singleShot(0, lambda: overlay_scrollbars(self))
+            sync_autostart(bool(self.cfg["keepRunning"]) and bool(self.cfg["autostartBackground"]))
         if getattr(self, "_copy_window", None) is not None:
             try:
                 self._copy_window.apply_look()
@@ -10937,6 +11067,7 @@ class Explorer(QMainWindow):
         if getattr(self, "secondary", False):
             # zusätzliches Fenster: Tabs, Größe usw. des Hauptfensters nicht überschreiben
             super().closeEvent(e)
+            QTimer.singleShot(0, park_check)
             return
         self.settings.setValue("geometry", self.saveGeometry())
         self.settings.setValue("headerState", self._global_header if self.cfg["folderViews"]
@@ -10950,7 +11081,136 @@ class Explorer(QMainWindow):
         tabs = [self.tab_states[self.tabbar.tabData(i)]["path"] for i in range(self.tabbar.count())]
         self.cfg["tabs"] = [p for p in tabs if p == THIS_PC or not is_network(p)] or [HOME]
         self.settings.setValue("currentTab", self.tabbar.currentIndex())
+        if self.cfg["keepRunning"] and not getattr(QApplication.instance(), "_quitting", False):
+            # unsichtbar bereithalten statt beenden – das nächste Fenster ist dann sofort da
+            e.ignore()
+            self.hide()
+            self._parked = True
+            QTimer.singleShot(0, park_check)
+            return
         super().closeEvent(e)
+        QTimer.singleShot(0, park_check)
+
+
+def explorers():
+    return [w for w in QApplication.topLevelWidgets() if isinstance(w, Explorer)]
+
+
+def park_check():
+    """Alle Fenster zu und Bereithalten aus → beenden; sonst Speicher etwas entlasten."""
+    app = QApplication.instance()
+    if any(w.isVisible() for w in explorers()):
+        return
+    if not Config()["keepRunning"] or getattr(app, "_quitting", False):
+        app.quit()
+        return
+    for w in explorers():
+        try:
+            w.thumbs.entries.clear()            # Vorschaubilder geben wir frei, Symbole bleiben im Speicher
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def quit_all():
+    app = QApplication.instance()
+    app._quitting = True
+    for w in explorers():
+        w.close()
+    app.quit()
+
+
+def show_for_args(args):
+    """Aufruf mit Kommandozeilen-Argumenten (auch über D-Bus von einem zweiten Start) – Fenster sofort zeigen.
+    Ein unsichtbar bereitgehaltenes Fenster wird wiederverwendet."""
+    start, net, select = parse_args(args)
+    parked = next((w for w in explorers() if getattr(w, "_parked", False) and not w.isVisible()), None)
+    if parked is not None:
+        w = parked
+        w._parked = False
+        try:
+            while w.tabbar.count() > 1:
+                w.close_tab(w.tabbar.count() - 1)
+        except Exception:  # noqa: BLE001
+            pass
+        w.navigate(start or w.start_location())
+        w.show()
+        w.raise_()
+        w.activateWindow()
+        if select:
+            w.reveal_file(select)
+    else:
+        w = open_window(start, select)
+    if net:
+        w.connect_network(net)
+    return w
+
+
+def parse_args(args):
+    start, net, select = None, None, None
+    for arg in args:
+        if arg.startswith("-"):
+            continue
+        if arg.rstrip("/") in ("computer:", "computer:/") or arg == THIS_PC:
+            start = THIS_PC
+            break
+        if arg in VIRTUAL or arg.rstrip("/") in ("trash:", "recent:"):
+            start = TRASH if arg.startswith("trash:") else RECENT if arg.startswith("recent:") else arg
+            break
+        if arg.split(":", 1)[0] in NET_SCHEMES and "://" in arg:
+            net = arg
+            break
+        p = QUrl(arg).toLocalFile() if arg.startswith("file://") else os.path.expanduser(arg)
+        if os.path.isfile(p):
+            select = os.path.abspath(p)
+            p = os.path.dirname(p)
+        if os.path.isdir(p):
+            start = os.path.abspath(p)
+            break
+    return start, net, select
+
+
+def register_instance():
+    """Eigene D-Bus-Adresse, über die ein zweiter Start sein Fenster an dieses Programm abgibt."""
+    try:
+        from PySide6.QtCore import ClassInfo, Slot
+        from PySide6.QtDBus import QDBusAbstractAdaptor, QDBusConnection
+    except Exception:  # noqa: BLE001
+        return False
+
+    @ClassInfo({"D-Bus Interface": BUS_NAME})
+    class Instance(QDBusAbstractAdaptor):
+        @Slot("QStringList")
+        def Open(self, args):
+            QTimer.singleShot(0, lambda a=list(args): show_for_args(a))
+
+        @Slot()
+        def Quit(self):
+            QTimer.singleShot(0, quit_all)
+
+    bus = QDBusConnection.sessionBus()
+    if not bus.isConnected():
+        return False
+    holder = QObject(QApplication.instance())
+    holder._inst = Instance(holder)
+    if not bus.registerObject("/", holder):
+        return False
+    return bus.registerService(BUS_NAME)
+
+
+AUTOSTART_FILE = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "autostart" / "neoexplorer-hintergrund.desktop"
+
+
+def sync_autostart(on):
+    try:
+        if on:
+            AUTOSTART_FILE.parent.mkdir(parents=True, exist_ok=True)
+            AUTOSTART_FILE.write_text("[Desktop Entry]\nType=Application\nName=Neo Explorer (Hintergrund)\n"
+                                      "Exec=neoexplorer --hintergrund\nIcon=system-file-manager\nNoDisplay=true\n"
+                                      "X-KDE-autostart-phase=2\n")
+        elif AUTOSTART_FILE.exists():
+            AUTOSTART_FILE.unlink()
+    except OSError:
+        pass
 
 
 def qcolor(v):
@@ -11069,43 +11329,29 @@ def main():
         os.environ.pop("QT_QPA_PLATFORM", None)
     app.setStyle("Fusion")
     app._fader = ScrollFader(app)
-    start, net, select = None, None, None
     fm1 = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share") / "dbus-1/services/org.freedesktop.FileManager1.service"
     try:
         wanted = "neoexplorer" in fm1.read_text()       # nur, wenn Neo Explorer Standard-Dateimanager ist
     except OSError:
         wanted = False
     served = register_file_manager() if wanted or "--dbus" in sys.argv[1:] else False
+    cfg = Config()
+    keep = bool(cfg["keepRunning"])
+    app.setQuitOnLastWindowClosed(False)          # Beenden regelt park_check / quit_all
+    sync_autostart(keep and bool(cfg["autostartBackground"]))
+    if keep:
+        register_instance()
     if "--dbus" in sys.argv[1:]:                 # von D-Bus gestartet: Fenster öffnet erst der Aufruf
         if not served:
             sys.exit(1)
-        QTimer.singleShot(15000, lambda: None if WINDOWS else app.quit())
+        QTimer.singleShot(15000, lambda: None if (keep or any(w.isVisible() for w in explorers())) else app.quit())
         sys.exit(app.exec())
-    for arg in sys.argv[1:]:
-        if arg.startswith("-"):
-            continue
-        if arg.rstrip("/") in ("computer:", "computer:/") or arg == THIS_PC:
-            start = THIS_PC
-            break
-        if arg in VIRTUAL or arg.rstrip("/") in ("trash:", "recent:"):
-            start = TRASH if arg.startswith("trash:") else RECENT if arg.startswith("recent:") else arg
-            break
-        if arg.split(":", 1)[0] in NET_SCHEMES and "://" in arg:
-            net = arg
-            break
-        p = QUrl(arg).toLocalFile() if arg.startswith("file://") else os.path.expanduser(arg)
-        if os.path.isfile(p):
-            select = os.path.abspath(p)
-            p = os.path.dirname(p)
-        if os.path.isdir(p):
-            start = os.path.abspath(p)
-            break
-    w = Explorer(start)
-    w.show()
-    if select:
-        w.reveal_file(select)
-    if net:
-        w.connect_network(net)
+    if "--hintergrund" in sys.argv[1:]:          # bei der Anmeldung: unsichtbar bereithalten
+        w = Explorer(None)
+        WINDOWS.append(w)
+        w._parked = True
+        sys.exit(app.exec())
+    show_for_args(sys.argv[1:])
     sys.exit(app.exec())
 
 
