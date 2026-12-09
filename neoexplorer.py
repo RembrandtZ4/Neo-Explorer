@@ -70,7 +70,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QColo
 
 APP_NAME = "Neo Explorer"
 APP_ID = "neoexplorer"
-VERSION = "1.3.32"
+VERSION = "1.3.33"
 
 LOCALE = QLocale(QLocale.German, QLocale.Germany)
 MIME_DB = QMimeDatabase()
@@ -435,7 +435,11 @@ DEFAULTS = {
     "imageFit": "fit",          # Bilder in der Kachel: fit (ganz, freie Ränder) | bars (schwarze Balken) | fill (Ausschnitt)      # Raster an die Form der Vorschaubilder anpassen (Videoordner: 16:9 statt quadratisch)
     "netThumbnails": False,
     "netMedia": False,          # Länge/Abmessungen/Interpret auch auf Netzlaufwerken (liest jede Datei an)
-    "kioCopy": True,            # Netzlaufwerke direkt über KIO kopieren (wie Dolphin; fällt bei Problemen automatisch zurück)
+    "kioCopy": True,
+    "copyOwnWindow": True,
+    "serversCollapsed": True,   # Bereich „Server“ in der Navigation beim Start eingeklappt      # Kopierfenster als eigenständiges Fenster (nicht mit dem Explorer minimiert)
+    "copyOnTop": False,         # Kopierfenster immer im Vordergrund
+    "taskbarProgress": True,    # Kopierfortschritt auf dem Taskleisten-Symbol            # Netzlaufwerke direkt über KIO kopieren (wie Dolphin; fällt bei Problemen automatisch zurück)
     "updateChannel": "stable",  # Updates: "stable" = nur Releases, "beta" = jede Version auf main
     "updateAuto": True,         # beim Start höchstens einmal am Tag prüfen
     "updateLast": 0,
@@ -711,6 +715,7 @@ QTreeView#details, QListView#icons { background: %(base)s; border: none; outline
 QTreeView#details::item { height: %(row)spx; border: none; }
 QTreeView#details::item:hover, QListView#icons::item:hover { background: %(hover)s; }
 QTreeView#details::item:selected, QListView#icons::item:selected { background: %(sel)s; color: %(textStrong)s; }
+QTreeView#details[dimsel="true"]::item:selected, QListView#icons[dimsel="true"]::item:selected { background: %(selDim)s; color: %(text)s; }
 QListView#icons::item { border-radius: 6px; padding: 4px; }
 QColumnView#columns, QColumnView#columns QListView { background: %(base)s; border: none; outline: 0; }
 QColumnView#columns QListView { border-right: 1px solid %(divider)s; }
@@ -731,6 +736,7 @@ QListWidget#drives, QListWidget#pcfolders { background: %(base)s; border: none; 
 QListWidget#pcfolders::item { border-radius: 6px; padding: 4px; }
 QListWidget#pcfolders::item:hover { background: %(hover)s; }
 QListWidget#pcfolders::item:selected { background: %(sel)s; color: %(text)s; }
+QListWidget#pcfolders[dimsel="true"]::item:selected { background: %(selDim)s; }
 QLabel#section { font-weight: bold; padding: 6px 2px 2px 2px; }
 QWidget#drivespage { background: %(base)s; }
 QWidget#statusbar { background: %(statusbg)s; }
@@ -802,6 +808,18 @@ def light_icon(*names):
                         _LIGHT_ICON_CACHE[n] = ic
                         return ic
     return theme_icon(*names)
+
+def sel_dim(sel):
+    """Blasse Markierung für Listen ohne Fokus (wie Windows: grau statt kräftig)."""
+    m = re.match(r"rgba\((\d+),(\d+),(\d+),([\d.]+)\)", str(sel).replace(" ", ""))
+    if m:
+        r, g, b, a = m.groups()
+        grey = (int(r) + int(g) + int(b)) // 3
+        return f"rgba({grey},{grey},{grey},{float(a) * 0.5:.3f})"
+    q = QColor(sel)
+    q.setAlphaF(q.alphaF() * 0.5)
+    return f"rgba({q.red()},{q.green()},{q.blue()},{q.alphaF():.3f})"
+
 
 def hex_rgba(hexcolor, alpha):
     c = QColor(hexcolor)
@@ -2076,6 +2094,22 @@ class CheckDelegate(QStyledItemDelegate):
         p.restore()
 
     def paint(self, p, option, index):
+        cut = getattr(self.win, "cut_paths", None)
+        if cut:
+            path = index.data(PATH_ROLE)
+            if path is None and index.model() is getattr(self.win, "proxy", None):
+                path = self.win.fs.filePath(self.win.proxy.mapToSource(index.siblingAtColumn(0)))
+            if path and os.path.abspath(path) in cut:
+                p.save()
+                p.setOpacity(0.45)                 # ausgeschnitten: blass wie bei Windows
+                try:
+                    self._paint(p, option, index)
+                finally:
+                    p.restore()
+                return
+        self._paint(p, option, index)
+
+    def _paint(self, p, option, index):
         hover = getattr(self.win, "_drop_hover", None)
         if hover is not None and hover.isValid() and index.column() == 0 and hover.row() == index.row() \
                 and hover.parent() == index.parent():
@@ -4825,9 +4859,16 @@ class CopyWindow(QDialog):
     """Eigenes Fortschrittsfenster: Datei, Gesamtfortschritt, Tempo, Restzeit, Warteschlange."""
 
     def __init__(self, explorer, engine):
-        super().__init__(explorer)
+        # Eigenständiges Fenster (ohne Eltern): wird nicht mit dem Explorer minimiert, liegt in der Taskleiste
+        # unter dem Neo-Explorer-Symbol (gleiches Programm)
+        own = explorer.cfg["copyOwnWindow"]
+        super().__init__(None if own else explorer)
         self.ex, self.engine = explorer, engine
-        self.setWindowTitle("Kopieren")
+        if own:
+            self.setWindowFlag(Qt.Window, True)
+            self.setWindowIcon(explorer.windowIcon())
+            explorer.destroyed.connect(self.deleteLater)
+        self.setWindowTitle("Kopieren – Neo Explorer")
         self.setWindowFlag(Qt.WindowContextHelpButtonHint, False)
         self.setModal(False)
         self.setMinimumWidth(520)
@@ -4869,6 +4910,10 @@ class CopyWindow(QDialog):
         self.verify.setChecked(explorer.cfg["copyVerify"])
         self.verify.toggled.connect(self._verify_toggled)
         lay.addWidget(self.verify)
+        self.on_top = QCheckBox("Immer im Vordergrund")
+        self.on_top.setChecked(explorer.cfg["copyOnTop"])
+        self.on_top.toggled.connect(self._on_top_toggled)
+        lay.addWidget(self.on_top)
         self.queue_label = QLabel("Warteschlange")
         self.queue_label.setObjectName("dim")
         lay.addWidget(self.queue_label)
@@ -4931,6 +4976,29 @@ class CopyWindow(QDialog):
         self.engine.verify = on
         self.ex.cfg["copyVerify"] = on
 
+    def _on_top_toggled(self, on):
+        self.ex.cfg["copyOnTop"] = on
+        self._apply_on_top()
+
+    def _apply_on_top(self):
+        on = self.ex.cfg["copyOnTop"]
+        if QGuiApplication.platformName().startswith("wayland"):
+            kwin_keep_above(self.windowTitle(), on)     # Wayland: nur KWin darf das
+        else:
+            vis = self.isVisible()
+            self.setWindowFlag(Qt.WindowStaysOnTopHint, on)
+            if vis:
+                self.show()
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        if self.ex.cfg["copyOnTop"]:
+            QTimer.singleShot(150, self._apply_on_top)
+
+    def hideEvent(self, e):
+        super().hideEvent(e)
+        taskbar_progress(None)
+
     def _toggle_pause(self):
         p = not self.engine.paused()
         self.engine.set_paused(p)
@@ -4962,9 +5030,15 @@ class CopyWindow(QDialog):
         vt, vd = s["verify_total"], s["verify_done"]
         frac = (bd + vd) / max(1, bt + vt) if s["bytes_total"] else (s["files_done"] / max(1, s["files_total"]))
         pct = int(frac * 100)
-        self.setWindowTitle(f"{pct} % – {verb}" + (" (angehalten)" if s["paused"] else ""))
+        tgt_plain = title_for(s["target"])
+        # „Kopieren – Neo Explorer“ bleibt im Titel: daran erkennt KWin das Fenster für „Immer im Vordergrund“
+        self.setWindowTitle(f"{pct} % – {verb} nach {tgt_plain}" + (" (angehalten)" if s["paused"] else "")
+                            + " · Kopieren – Neo Explorer")
+        if self.ex.cfg["taskbarProgress"]:
+            left = max(0, s["files_total"] - s["files_done"])
+            taskbar_progress(frac if s["name"] or s["bytes_done"] else None, left, s["paused"])
         self.head.setText(f"{pct} %" + ("  – angehalten" if s["paused"] else ""))
-        tgt = title_for(s["target"]).replace("&", "&amp;").replace("<", "&lt;")
+        tgt = tgt_plain.replace("&", "&amp;").replace("<", "&lt;")
         self.route.setText(f"{verb} nach <b>{tgt}</b>")
         self.total.setValue(int(frac * 1000))
         self.total.verifying = self.filebar.verifying = bool(s["verifying"])
@@ -4984,6 +5058,65 @@ class CopyWindow(QDialog):
             e.ignore()
             return
         super().closeEvent(e)
+
+
+_TB_LAST = [None, 0.0]
+
+
+def taskbar_progress(frac, count=0, paused=False):
+    """Fortschritt auf dem Neo-Explorer-Symbol der Taskleiste (Unity-LauncherEntry über D-Bus, kann Plasma).
+    frac None = ausblenden."""
+    gdbus = shutil.which("gdbus")
+    if not gdbus:
+        return
+    now = time.monotonic()
+    key = None if frac is None else (round(frac, 2), count, paused)
+    if key == _TB_LAST[0] or (frac is not None and now - _TB_LAST[1] < 0.5 and frac < 1):
+        return
+    _TB_LAST[0], _TB_LAST[1] = key, now
+    if frac is None:
+        props = "{'progress-visible': <false>, 'count-visible': <false>, 'urgent': <false>}"
+    else:
+        props = (f"{{'progress': <{max(0.0, min(1.0, frac)):.3f}>, 'progress-visible': <true>, "
+                 f"'count': <int64 {int(count)}>, 'count-visible': <{'true' if count > 1 else 'false'}>, "
+                 f"'urgent': <{'true' if paused else 'false'}>}}")
+    try:
+        subprocess.Popen([gdbus, "emit", "--session", "--object-path", "/de/rembrandtz4/NeoExplorer/launcher",
+                          "--signal", "com.canonical.Unity.LauncherEntry.Update",
+                          f"application://{APP_ID}.desktop", props],
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError:
+        pass
+
+
+def kwin_keep_above(title_part, on):
+    """Wayland: Fenster dieses Programms mit title_part im Titel über KWin „immer im Vordergrund“ setzen."""
+    busctl = shutil.which("busctl")
+    if not busctl:
+        return
+    js = ("const pid = %d; const part = %s;\n"
+          "for (const w of workspace.windowList()) {\n"
+          "  if (w.pid === pid && w.caption.indexOf(part) >= 0) { w.keepAbove = %s; }\n"
+          "}\n") % (os.getpid(), json.dumps(title_part.split(" · ")[-1]), "true" if on else "false")
+    f = Path(QStandardPaths.writableLocation(QStandardPaths.GenericCacheLocation)) / "neoexplorer" / "kwin-vordergrund.js"
+    try:
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(js)
+        name = "neoexplorer-vordergrund"
+        base = [busctl, "--user", "--timeout=3", "call", "org.kde.KWin", "/Scripting", "org.kde.kwin.Scripting"]
+        subprocess.run(base + ["unloadScript", "s", name], capture_output=True, timeout=4)
+        r = subprocess.run(base + ["loadScript", "ss", str(f), name], capture_output=True, text=True, timeout=4)
+        m = re.search(r"(-?\d+)", r.stdout or "")
+        if m and int(m.group(1)) >= 0:
+            sid = m.group(1)
+            for path in (f"/Scripting/Script{sid}", f"/{sid}"):
+                rr = subprocess.run([busctl, "--user", "--timeout=3", "call", "org.kde.KWin", path, "org.kde.kwin.Script", "run"],
+                                    capture_output=True, timeout=4)
+                if rr.returncode == 0:
+                    break
+        QTimer.singleShot(1500, lambda: subprocess.run(base + ["unloadScript", "s", name], capture_output=True, timeout=4))
+    except (OSError, subprocess.SubprocessError):
+        pass
 
 
 class NetMount(QThread):
@@ -5476,6 +5609,19 @@ class SidebarDelegate(QStyledItemDelegate):
         return QSize(s.width(), self.win.side_row)
 
     def paint(self, painter, option, index):
+        cut = getattr(self.win, "cut_paths", None)
+        path = index.data(Qt.UserRole) if cut else None
+        if isinstance(path, str) and os.path.abspath(path) in cut:
+            painter.save()
+            painter.setOpacity(0.45)
+            try:
+                self._paint(painter, option, index)
+            finally:
+                painter.restore()
+            return
+        self._paint(painter, option, index)
+
+    def _paint(self, painter, option, index):
         if index.data(SPACER_ROLE):
             if self.win.cfg["sidebarLines"]:
                 painter.save()
@@ -6006,9 +6152,11 @@ class DriveDelegate(QStyledItemDelegate):
         p.setRenderHint(p.RenderHint.Antialiasing)
         state = option.state
         if state & QStyle.State_Selected or state & QStyle.State_MouseOver:
+            dim = bool(state & QStyle.State_Selected) and option.widget is not None and \
+                option.widget.property("dimsel") is True
             col = QColor(c["textStrong"])
-            col.setAlphaF(0.12 if state & QStyle.State_Selected else 0.06)
-            p.setPen(Qt.NoPen)
+            col.setAlphaF((0.06 if dim else 0.12) if state & QStyle.State_Selected else 0.06)
+            p.setPen(QPen(QColor(128, 128, 128, 70), 1) if dim else Qt.NoPen)
             p.setBrush(col)
             p.drawRoundedRect(r, 6, 6)
         icon = (light_icon if self.win.lists_light else theme_icon)(*d["icon"].split("|"))
@@ -7942,6 +8090,9 @@ class OptionsDialog(QDialog):
                                                        ("system", "KDE-Systemanzeige (Benachrichtigung)")]))
         f.addRow("", check("copyQueue", "Neue Aufträge in die Warteschlange stellen"))
         f.addRow("Prüfen:", check("copyVerify", "Nach dem Kopieren prüfen (Prüfsumme von der Platte)"))
+        f.addRow("Fenster:", check("copyOwnWindow", "Kopierfenster als eigenes Fenster (wird nicht mit Neo Explorer minimiert)"))
+        f.addRow("", check("taskbarProgress", "Fortschritt auf dem Neo-Explorer-Symbol in der Taskleiste zeigen"))
+        f.addRow("", check("copyOnTop", "Kopierfenster immer im Vordergrund"))
         f.addRow("Netzwerk:", check("kioCopy", "Netzlaufwerke direkt über KDE (KIO) kopieren – so schnell wie Dolphin; "
                                                "klappt es nicht, wird automatisch normal kopiert"))
         f.addRow("", dim("Die KDE-Systemanzeige nutzt kioclient. Prüfen, Pause und Warteschlange gibt es nur im eigenen Fenster."))
@@ -9944,6 +10095,7 @@ class Explorer(QMainWindow):
         self.tab_states, self.next_tab = {}, 1
         self.closed_tabs = []
         self.search_filters = {}
+        self.cut_paths = set()
         self._iconed = []
         self.base_icon_theme = QIcon.themeName()
         self.colors = DARK
@@ -10054,6 +10206,9 @@ class Explorer(QMainWindow):
         self.load_tab(self.tabbar.currentIndex())
         QTimer.singleShot(3000, self.autoconnect_servers)
         QTimer.singleShot(12000, self.auto_update_check)
+        QApplication.instance().focusChanged.connect(self._focus_dim)
+        QApplication.clipboard().dataChanged.connect(self._clipboard_changed)
+        QTimer.singleShot(0, self._clipboard_changed)
 
     def start_location(self):
         """Ort beim Start (Optionen ▸ Verhalten ▸ „Beim Start“)."""
@@ -10624,6 +10779,9 @@ class Explorer(QMainWindow):
     def fill_sidebar(self):
         sb = self.sidebar
         keep_scroll = sb.verticalScrollBar().value()
+        first = not getattr(self, "_sidebar_built", False)
+        self._sidebar_built = True
+        expanded = self._sidebar_expanded() if not first else set()
         collapsed = {sb.topLevelItem(i).text(0) for i in range(sb.topLevelItemCount())
                      if sb.topLevelItem(i).data(0, HEADER_ROLE) and not sb.topLevelItem(i).isExpanded()}
         sb.clear()
@@ -10737,8 +10895,10 @@ class Explorer(QMainWindow):
                 it.setData(0, NET_ROLE, url)
                 it.setData(0, SERVER_ROLE, srv["id"])
                 self._net_dummy(it)
-            for g in groups.values():
-                g.setExpanded(True)
+            for g in groups.values():                     # Gruppen: beim Start eingeklappt, danach wie zuletzt
+                g.setExpanded(("grp", g.text(0)) in expanded)
+            if first and cfg["serversCollapsed"]:
+                collapsed.add("Server")
             mg = self._sidebar_item(sroot, "Server-Manager …", None, "configure|settings-configure", "Server anlegen und bearbeiten")
             mg.setData(0, ACTION_ROLE, "servers")
             mg.setForeground(0, QColor(getattr(self, "pane_colors", DARK)["textDim"]))
@@ -10750,6 +10910,7 @@ class Explorer(QMainWindow):
             it = sb.topLevelItem(i)
             if it.data(0, HEADER_ROLE):
                 it.setExpanded(it.text(0) not in collapsed)
+        self._restore_expanded(expanded)
         self._sync_sidebar()
         if keep_scroll:                         # Neuaufbau (z. B. nach Kopieren) – Bildlauf behalten
             sb.verticalScrollBar().setValue(keep_scroll)
@@ -11142,6 +11303,7 @@ class Explorer(QMainWindow):
         c.update(field_styles(cfg, c))
         app = QApplication.instance()
         app.setPalette(make_palette(c, light))
+        c["selDim"] = sel_dim(c["sel"])
         app.setStyleSheet(STYLE % c + slider_qss(cfg, c))
 
         # Option: dunkler Rahmen, aber helle Listen links und rechts
@@ -11158,6 +11320,7 @@ class Explorer(QMainWindow):
                       divider=lc["border"] if cfg["dividers"] else "transparent")
             lc.update(style_extras(cfg, True, cfg["fontSize"]))
             lc.update(field_styles(cfg, lc))
+            lc["selDim"] = sel_dim(lc["sel"])
         else:
             lc = c
         self.pane_colors = lc
@@ -11525,6 +11688,88 @@ class Explorer(QMainWindow):
         self.update_status()
         self.update_actions()
         self.update_preview()
+
+    def _dim_views(self):
+        out = [getattr(self, "details", None), getattr(self, "icons", None)]
+        drives = getattr(self, "drives", None)
+        if drives is not None:
+            out += drives.all_lists()
+        return [v for v in out if v is not None]
+
+    def _focus_dim(self, _old, now):
+        """Markierung blass, wenn die Liste den Fokus verliert (Navigation, Adressleiste, anderes Fenster)."""
+        try:
+            for v in self._dim_views():
+                dim = not (now is not None and (now is v or v.isAncestorOf(now)))
+                if v.property("dimsel") is not dim:
+                    v.setProperty("dimsel", dim)
+                    v.style().unpolish(v)
+                    v.style().polish(v)
+                    v.viewport().update()
+        except RuntimeError:
+            pass
+
+    def _clipboard_changed(self):
+        """Ausgeschnittene Elemente (Strg+X, auch aus Dolphin/anderen Fenstern) blass zeigen."""
+        try:
+            md = QApplication.clipboard().mimeData()
+        except RuntimeError:
+            return
+        new = set()
+        if md is not None and md.hasUrls() and bytes(md.data("application/x-kde-cutselection")).strip() == b"1":
+            new = {os.path.abspath(u.toLocalFile()) for u in md.urls() if u.isLocalFile()}
+        if new != self.cut_paths:
+            self.cut_paths = new
+            for v in self._dim_views() + [getattr(self, "sidebar", None)]:
+                if v is not None:
+                    v.viewport().update()
+            res = getattr(self, "results", None)
+            if res is not None:
+                res.view().viewport().update()
+
+    def cancel_cut(self):
+        if self.cut_paths:
+            QApplication.clipboard().clear()
+            self.status.setText("Ausschneiden abgebrochen")
+            return True
+        return False
+
+    def _sidebar_key(self, it):
+        if it.data(0, ACTION_ROLE) == "group":
+            return ("grp", it.text(0))
+        v = it.data(0, NET_ROLE) or it.data(0, Qt.UserRole)
+        return ("path", v) if isinstance(v, str) and v else None
+
+    def _sidebar_expanded(self):
+        """Aufgeklappte Ordner/Laufwerke/Server merken (für den Neuaufbau, z. B. mit F5)."""
+        out = set()
+        stack = [self.sidebar.topLevelItem(i) for i in range(self.sidebar.topLevelItemCount())]
+        while stack:
+            it = stack.pop()
+            if it.isExpanded() and not it.data(0, HEADER_ROLE):
+                k = self._sidebar_key(it)
+                if k:
+                    out.add(k)
+            stack += [it.child(i) for i in range(it.childCount())]
+        return out
+
+    def _restore_expanded(self, keys):
+        """Nach dem Neuaufbau wieder aufklappen – von außen nach innen (Unterordner kommen erst beim Aufklappen)."""
+        if not keys:
+            return
+        todo = set(k for k in keys if k[0] == "path")
+        for _round in range(30):
+            done_any = False
+            stack = [self.sidebar.topLevelItem(i) for i in range(self.sidebar.topLevelItemCount())]
+            while stack:
+                it = stack.pop()
+                k = self._sidebar_key(it)
+                if k in todo and not it.isExpanded() and it.data(0, NET_ROLE) is None:
+                    it.setExpanded(True)               # lädt die Unterordner
+                    done_any = True
+                stack += [it.child(i) for i in range(it.childCount())]
+            if not done_any:
+                break
 
     def _sync_sidebar(self, scroll=True):
         """Markierung in der Navigation an den offenen Ordner anpassen. scroll=False: Bildlauf bleibt, wo er ist
@@ -12859,6 +13104,7 @@ class Explorer(QMainWindow):
         self.copy_badge.setVisible(True)
 
     def _task_done(self, r):
+        QTimer.singleShot(300, lambda: None if self.engine.busy() else taskbar_progress(None))
         if r["done"]:
             self.push_undo(("move" if r["move"] else "copy", list(r["done"])))
             dsts = [d for _s, d in r["done"]]
@@ -14269,6 +14515,8 @@ class Explorer(QMainWindow):
                 return True
         views = [v for v in (getattr(self, "details", None), getattr(self, "icons", None)) if v is not None]
         if t == QEvent.KeyPress and obj in views:
+            if ev.key() == Qt.Key_Escape and obj.state() != QAbstractItemView.EditingState and self.cancel_cut():
+                return True
             if ev.key() in (Qt.Key_Return, Qt.Key_Enter) and obj.state() != QAbstractItemView.EditingState:
                 self.open_selected()
                 return True
