@@ -67,7 +67,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QColo
 
 APP_NAME = "Neo Explorer"
 APP_ID = "neoexplorer"
-VERSION = "1.3.25"
+VERSION = "1.3.26"
 
 LOCALE = QLocale(QLocale.German, QLocale.Germany)
 MIME_DB = QMimeDatabase()
@@ -432,7 +432,8 @@ DEFAULTS = {
     "imageFit": "fit",          # Bilder in der Kachel: fit (ganz, freie Ränder) | bars (schwarze Balken) | fill (Ausschnitt)      # Raster an die Form der Vorschaubilder anpassen (Videoordner: 16:9 statt quadratisch)
     "netThumbnails": False,
     "netMedia": False,
-    "kioCopy": True,            # Netzlaufwerke direkt über KIO kopieren (schneller als über kio-fuse)          # Länge/Abmessungen/Interpret auch auf Netzlaufwerken auslesen (liest jede Datei an)
+    "kioCopy": True,
+    "dragExpandDelay": 700,     # ms: Ordner in der Navigation klappt beim Ziehen darüber auf            # Netzlaufwerke direkt über KIO kopieren (schneller als über kio-fuse)          # Länge/Abmessungen/Interpret auch auf Netzlaufwerken auslesen (liest jede Datei an)
     "confirmTrash": False,
     "statusBar": True,
     "previewPane": False,
@@ -3014,19 +3015,19 @@ def url_with_login(url, user, password):
     return u.toString(QUrl.FullyEncoded)
 
 
-def wallet_key(url):
+def wallet_key(url, with_user=True):
+    """Schlüssel in KWallet – mit Benutzer, damit mehrere Zugänge zum selben Server sich nicht überschreiben."""
     u = QUrl(url)
-    return f"{u.scheme()}://{u.host()}{u.path()}".rstrip("/")
+    user = f"{u.userName()}@" if with_user and u.userName() else ""
+    return f"{u.scheme()}://{user}{u.host()}{u.path()}".rstrip("/")
 
 
 KWALLET = shutil.which("kwallet-query")
 
 
-def wallet_read(url):
-    if not KWALLET:
-        return None
+def _wallet_get(key):
     try:
-        r = subprocess.run([KWALLET, "-f", "Neo Explorer", "-r", wallet_key(url), "kdewallet"],
+        r = subprocess.run([KWALLET, "-f", "Neo Explorer", "-r", key, "kdewallet"],
                            capture_output=True, text=True, timeout=30)
     except (OSError, subprocess.TimeoutExpired):
         return None
@@ -3036,9 +3037,26 @@ def wallet_read(url):
     return (user, password) if user else None
 
 
+def wallet_read(url):
+    if not KWALLET:
+        return None
+    want = QUrl(url).userName()
+    hit = _wallet_get(wallet_key(url)) if want else None
+    if hit:
+        return hit
+    old = _wallet_get(wallet_key(url, with_user=False))   # Einträge von vor 1.3.26 (ohne Benutzer im Schlüssel)
+    if old and (not want or old[0] == want):
+        return old
+    return None
+
+
 def wallet_write(url, user, password):
     if not KWALLET:
         return False
+    u = QUrl(url)
+    if user and not u.userName():
+        u.setUserName(user)
+        url = u.toString(QUrl.FullyEncoded)
     try:
         r = subprocess.run([KWALLET, "-f", "Neo Explorer", "-w", wallet_key(url), "kdewallet"],
                            input=f"{user}\n{password}", capture_output=True, text=True, timeout=30)
@@ -7241,9 +7259,32 @@ class DrivesPage(QWidget):
         m.addAction(theme_icon("document-properties"), "Eigenschaften", lambda: self.win.properties([d["root"]]))
         m.exec(lst.viewport().mapToGlobal(pos))
 
+    def clear_all(self):
+        for lst in self.all_lists():
+            if lst.selectedItems():
+                lst.clearSelection()
+        self.win.update_status()
+
+    def mousePressEvent(self, e):
+        """Klick auf den Seitenhintergrund (zwischen/neben den Bereichen) hebt die Markierung auf."""
+        if e.button() == Qt.LeftButton and not (e.modifiers() & (Qt.ControlModifier | Qt.ShiftModifier)):
+            self.clear_all()
+        super().mousePressEvent(e)
+
     def eventFilter(self, obj, ev):
         fl = self.folder_list
         t = ev.type()
+        if t in (QEvent.MouseButtonPress, QEvent.MouseButtonRelease) and ev.button() == Qt.LeftButton:
+            lst = next((l for l in self.all_lists() if obj is l.viewport()), None)
+            if lst is not None:
+                pos = ev.position().toPoint()
+                if t == QEvent.MouseButtonPress:
+                    self._empty_press = (lst, pos) if lst.itemAt(pos) is None else None
+                else:
+                    ep, self._empty_press = getattr(self, "_empty_press", None), None
+                    if (ep and ep[0] is lst and (pos - ep[1]).manhattanLength() < 5 and lst.itemAt(pos) is None
+                            and not (ev.modifiers() & (Qt.ControlModifier | Qt.ShiftModifier))):
+                        QTimer.singleShot(0, self.clear_all)   # Klick ins Leere einer Kachelfläche
         if t in (QEvent.DragEnter, QEvent.DragMove, QEvent.Drop, QEvent.DragLeave):
             lst = next((l for l in self.all_lists() if obj is l.viewport()), None)
             if lst is not None:
@@ -8345,7 +8386,7 @@ class ServerManager(QDialog):
             w.textEdited.connect(lambda *_: self._store())
         self.f_pw.textEdited.connect(lambda *_: self._store())
         self.f_group.currentTextChanged.connect(lambda *_: self._store(regroup=False))
-        self.f_group.lineEdit().editingFinished.connect(lambda: self._fill(self.cur))
+        self.f_group.lineEdit().editingFinished.connect(lambda: self._fill(self.cur["id"]) if self.cur else None)
         self.f_proto.currentIndexChanged.connect(lambda *_: self._store())
         self.f_port.valueChanged.connect(lambda *_: self._store())
         self.f_auth.currentIndexChanged.connect(lambda *_: self._store())
@@ -9982,7 +10023,7 @@ class Explorer(QMainWindow):
                 elif not has:
                     for d in dummies:
                         it.removeChild(d)
-        self._sync_sidebar()
+        self._sync_sidebar(scroll=False)
 
     def _reveal_in_tree(self, path):
         """Wie Windows: Laufwerk/Start und alle Ordner bis zum geöffneten Ordner aufklappen."""
@@ -10026,6 +10067,7 @@ class Explorer(QMainWindow):
 
     def fill_sidebar(self):
         sb = self.sidebar
+        keep_scroll = sb.verticalScrollBar().value()
         collapsed = {sb.topLevelItem(i).text(0) for i in range(sb.topLevelItemCount())
                      if sb.topLevelItem(i).data(0, HEADER_ROLE) and not sb.topLevelItem(i).isExpanded()}
         sb.clear()
@@ -10153,6 +10195,9 @@ class Explorer(QMainWindow):
             if it.data(0, HEADER_ROLE):
                 it.setExpanded(it.text(0) not in collapsed)
         self._sync_sidebar()
+        if keep_scroll:                         # Neuaufbau (z. B. nach Kopieren) – Bildlauf behalten
+            sb.verticalScrollBar().setValue(keep_scroll)
+            QTimer.singleShot(0, lambda: sb.verticalScrollBar().setValue(keep_scroll))
 
     def pinned(self):
         return [p for p in self.cfg.list("pinned") if os.path.isdir(p)]
@@ -10925,8 +10970,12 @@ class Explorer(QMainWindow):
         self.update_actions()
         self.update_preview()
 
-    def _sync_sidebar(self):
-        node = self._reveal_in_tree(self.current)
+    def _sync_sidebar(self, scroll=True):
+        """Markierung in der Navigation an den offenen Ordner anpassen. scroll=False: Bildlauf bleibt, wo er ist
+        (nach Ablegen/Aktualisieren – sonst sprang die Navigation zurück zum offenen Ordner)."""
+        sb = self.sidebar.verticalScrollBar()
+        keep = sb.value()
+        node = self._reveal_in_tree(self.current) if scroll else None
         if node is not None and node.data(0, Qt.UserRole) == self.current:
             self.sidebar.blockSignals(True)
             self.sidebar.clearSelection()
@@ -10934,6 +10983,10 @@ class Explorer(QMainWindow):
             self.sidebar.blockSignals(False)
             self.sidebar.scrollToItem(node)
             return
+        if not scroll:
+            self.sidebar.blockSignals(True)
+            self.sidebar.setCurrentItem(None)
+            self.sidebar.blockSignals(False)
         self.sidebar.blockSignals(True)
         self.sidebar.clearSelection()
         stack = [self.sidebar.topLevelItem(i) for i in range(self.sidebar.topLevelItemCount())]
@@ -10944,6 +10997,62 @@ class Explorer(QMainWindow):
                 break
             stack += [it.child(i) for i in range(it.childCount())]
         self.sidebar.blockSignals(False)
+        if not scroll:
+            sb.setValue(keep)
+
+    # Ziehen über die Navigation: sanft mitscrollen und Ordner nach kurzem Verweilen aufklappen
+    def _sidebar_drag_track(self, pos, it):
+        if not hasattr(self, "_sb_drag_timer"):
+            self._sb_drag_timer = QTimer(self)
+            self._sb_drag_timer.setInterval(16)
+            self._sb_drag_timer.timeout.connect(self._sidebar_drag_tick)
+            self._sb_expand_timer = QTimer(self)
+            self._sb_expand_timer.setSingleShot(True)
+            self._sb_expand_timer.timeout.connect(self._sidebar_drag_expand)
+            self._sb_hover = None
+        h = self.sidebar.viewport().height()
+        edge = max(28, min(60, h // 6))
+        y = pos.y()
+        if y < edge:
+            self._sb_speed = -max(1.0, (edge - y) / edge * 18)
+        elif y > h - edge:
+            self._sb_speed = max(1.0, (y - (h - edge)) / edge * 18)
+        else:
+            self._sb_speed = 0
+        self._sb_acc = getattr(self, "_sb_acc", 0.0)
+        if self._sb_speed and not self._sb_drag_timer.isActive():
+            self._sb_drag_timer.start()
+        elif not self._sb_speed:
+            self._sb_drag_timer.stop()
+        if it is not self._sb_hover:
+            self._sb_hover = it
+            self._sb_expand_timer.stop()
+            if it is not None and not it.isExpanded() and (it.childCount() or it.data(0, TREE_ROLE)):
+                self._sb_expand_timer.start(self.cfg["dragExpandDelay"])
+
+    def _sidebar_drag_tick(self):
+        sb = self.sidebar.verticalScrollBar()
+        self._sb_acc += self._sb_speed
+        step = int(self._sb_acc)
+        if step:
+            self._sb_acc -= step
+            sb.setValue(sb.value() + step)
+        if (self._sb_speed < 0 and sb.value() <= sb.minimum()) or (self._sb_speed > 0 and sb.value() >= sb.maximum()):
+            self._sb_drag_timer.stop()
+
+    def _sidebar_drag_expand(self):
+        it = self._sb_hover
+        if it is not None:
+            try:
+                it.setExpanded(True)
+            except RuntimeError:
+                pass
+
+    def _sidebar_drag_stop(self):
+        if hasattr(self, "_sb_drag_timer"):
+            self._sb_drag_timer.stop()
+            self._sb_expand_timer.stop()
+            self._sb_hover = None
 
     def update_nav(self):
         st = self.state()
@@ -13466,7 +13575,8 @@ class Explorer(QMainWindow):
         if t in (QEvent.DragLeave, QEvent.Drop) and isinstance(obj, QWidget) and obj.window() is self:
             self.hide_drag_hint()
         if hasattr(self, "sidebar") and obj is self.sidebar.viewport() and t == QEvent.DragLeave:
-            self._sync_sidebar()
+            self._sidebar_drag_stop()
+            self._sync_sidebar(scroll=False)
             return False
         if t in (QEvent.DragEnter, QEvent.DragMove) and self._is_file_viewport(obj):
             return self._file_drag_move(obj, ev)
@@ -13515,11 +13625,16 @@ class Explorer(QMainWindow):
                     ev.accept()
                 else:
                     ev.ignore()
-                QTimer.singleShot(0, self._sync_sidebar)
+                self._sidebar_drag_stop()
+                QTimer.singleShot(0, lambda: self._sync_sidebar(scroll=False))
                 return True
+            self._sidebar_drag_track(ev.position().toPoint(), it)
             if ok or (t == QEvent.DragEnter and can_accept_drop(ev.mimeData())):
                 if ok and it is not None:
-                    self.sidebar.setCurrentItem(it)   # Ziel hervorheben
+                    self.sidebar.blockSignals(True)
+                    self.sidebar.clearSelection()
+                    it.setSelected(True)              # Ziel hervorheben (ohne Bildlauf-Sprung)
+                    self.sidebar.blockSignals(False)
                 if ok:
                     action = self.drop_action_for(ev.mimeData(), path)
                     if not (ev.possibleActions() & action):
@@ -13534,6 +13649,14 @@ class Explorer(QMainWindow):
                 ev.ignore()
                 self.hide_drag_hint()
             return True
+        if (t in (QEvent.MouseButtonPress, QEvent.MouseButtonDblClick) and hasattr(self, "sidebar")
+                and obj is self.sidebar.viewport()):
+            pos = ev.position().toPoint()
+            it = self.sidebar.itemAt(pos)
+            if it is not None:                      # Klick in die Einrückung links vom Pfeil: nichts tun
+                depth = item_depth(self.sidebar.indexFromItem(it))
+                if depth and pos.x() < self.sidebar.visualItemRect(it).left() + 14 * depth - 2:
+                    return True
         if (t == QEvent.MouseButtonPress and ev.button() == Qt.LeftButton and hasattr(self, "sidebar")
                 and obj is self.sidebar.viewport()):
             pos = ev.position().toPoint()
