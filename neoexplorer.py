@@ -70,7 +70,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QColo
 
 APP_NAME = "Neo Explorer"
 APP_ID = "neoexplorer"
-VERSION = "1.3.29"
+VERSION = "1.3.30"
 
 LOCALE = QLocale(QLocale.German, QLocale.Germany)
 MIME_DB = QMimeDatabase()
@@ -4451,8 +4451,18 @@ class CopyEngine(QThread):
         s = self._snap
         src = kio_url(sp) if kiofuse_match(sp) else QUrl.fromLocalFile(sp).toString(QUrl.FullyEncoded)
         dst = kio_url(dp) if kiofuse_match(dp) else QUrl.fromLocalFile(dp).toString(QUrl.FullyEncoded)
-        proc = subprocess.Popen([KIOCLIENT, "--noninteractive", "--overwrite", "copy", src, dst],
-                                stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        if os.path.lexists(dp):                    # Ersetzen wurde vorher bestätigt – genau wie im Terminal kopieren
+            os.remove(dp)
+        log_dir = Path(QStandardPaths.writableLocation(QStandardPaths.GenericCacheLocation)) / "neoexplorer"
+        log_dir.mkdir(parents=True, exist_ok=True)
+        log = open(log_dir / "kio-kopieren.log", "ab")
+        log.write(f"\n--- {time.strftime('%Y-%m-%d %H:%M:%S')} {hide_password(src)} → {hide_password(dst)}\n".encode())
+        log.flush()
+        env = {k: v for k, v in os.environ.items() if k != "QT_QPA_PLATFORM"}   # Umleitung (xcb) nicht vererben
+        # Ausgabe in eine Datei statt in eine Pipe: eine volle, ungelesene Pipe hält kioclient sonst an
+        proc = subprocess.Popen([KIOCLIENT, "--noninteractive", "copy", src, dst],
+                                stdout=log, stderr=log, env=env, start_new_session=True)
+        self._kio_log = log
         t_start = time.monotonic()
         base = s["bytes_done"]
         local_dst = not kiofuse_match(dp)
@@ -4461,16 +4471,16 @@ class CopyEngine(QThread):
         try:
             while proc.poll() is None:
                 if not self.pause_ev.is_set() and not stopped:
-                    proc.send_signal(signal.SIGSTOP)
+                    os.killpg(proc.pid, signal.SIGSTOP)
                     stopped = True
                 if stopped and self.pause_ev.is_set():
-                    proc.send_signal(signal.SIGCONT)
+                    os.killpg(proc.pid, signal.SIGCONT)
                     stopped = False
                 if stopped:
                     self._wait_pause()
                     continue
                 if self.cancel_task or self.skip_file:
-                    proc.kill()
+                    os.killpg(proc.pid, signal.SIGKILL)
                     proc.wait()
                     raise CancelTask() if self.cancel_task else SkipFile()
                 done = 0
@@ -4495,7 +4505,7 @@ class CopyEngine(QThread):
                         track.setdefault("rbase", rc)
                         done = rc - track["rbase"]
                 if size and done < 64 * 1024 and time.monotonic() - t_start > 8:
-                    proc.kill()                    # nach 8 s kaum etwas übertragen: KIO hängt (z. B. Anmeldung)
+                    os.killpg(proc.pid, signal.SIGKILL)   # nach 8 s kaum etwas übertragen: KIO hängt (z. B. Anmeldung)
                     proc.wait()
                     if local_dst:
                         try:
@@ -4510,10 +4520,14 @@ class CopyEngine(QThread):
                 time.sleep(0.2)
         finally:
             if stopped and proc.poll() is None:
-                proc.send_signal(signal.SIGCONT)
+                os.killpg(proc.pid, signal.SIGCONT)
+            try:
+                log.write(f"Ende: Code {proc.poll()}, {s.get('file_done', 0)} von {size} Bytes\n".encode())
+                log.close()
+            except (OSError, ValueError):
+                pass
         if proc.returncode != 0:
-            err = (proc.stderr.read() or b"").decode(errors="replace").strip()
-            raise OSError(err or f"KIO-Kopie fehlgeschlagen (Code {proc.returncode})")
+            raise OSError(f"KIO-Kopie fehlgeschlagen (Code {proc.returncode}) – Details in ~/.cache/neoexplorer/kio-kopieren.log")
         s["bytes_done"] = base + size
         s["file_done"] = size
         self._emit(True)

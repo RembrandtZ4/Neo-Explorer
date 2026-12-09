@@ -27,6 +27,7 @@ Written in Python with PySide6 (Qt 6), German interface.
 - 1.3.16: dropping onto folders works again in the icon views; dragging also starts from anywhere on a selected row/tile
 - 1.3.17: moving files/folders into a folder within the same window works (drop handled by Neo Explorer itself)
 - 1.3.18: much faster start (video player loaded only when needed, folder sizes counted after the window is up, icon theme index cached) and an optional background mode – new windows open instantly, also from „Show in folder“ (Options ▸ Behaviour)
+- 1.3.30: direct KIO copying (option) now calls kioclient exactly like in the terminal, its output goes to ~/.cache/neoexplorer/kio-kopieren.log instead of a pipe that could stall it
 - 1.3.29: copying to network drives works again: direct KIO copying is off by default (option, still a test) and falls back to normal copying automatically if KIO does not get going within 8 seconds
 - 1.3.28: copying to a network drive: progress and speed are shown correctly again (the KDE worker reads the file itself – progress now comes from its read position)
 - 1.3.27: About page (Options ▸ About, More ▸ About Neo Explorer): version, credits, components with versions and missing packages, data folders; updater with channels Stable (releases only) and Beta (every new version), automatic check at most once a day, update with one click (build + install, KDE asks for the password), restart button
@@ -145,6 +146,7 @@ Ein Dateimanager für KDE Plasma, der aussieht und sich bedient wie der Explorer
 - 1.3.16: Ablegen auf Ordner geht in den Symbolansichten wieder; Ziehen startet auch von jeder Stelle einer markierten Zeile/Kachel
 - 1.3.17: Verschieben in einen Ordner im selben Fenster klappt (Ablegen erledigt Neo Explorer selbst)
 - 1.3.18: deutlich schnellerer Start (Video-Wiedergabe erst bei Bedarf, Ordnergrößen nach dem Fensteraufbau, Symbolpaket-Verzeichnis zwischengespeichert) und Hintergrund-Bereitschaft – neue Fenster öffnen sofort, auch über „In Ordner anzeigen“ (Optionen ▸ Verhalten)
+- 1.3.30: Direktes Kopieren über KIO (Option) ruft kioclient jetzt genau wie im Terminal auf, Ausgaben landen in ~/.cache/neoexplorer/kio-kopieren.log statt in einer Pipe, die kioclient anhalten konnte
 - 1.3.29: Kopieren aufs Netzlaufwerk geht wieder: direktes Kopieren über KIO ist standardmäßig aus (Option, noch Test) und fällt automatisch auf normales Kopieren zurück, wenn KIO nach 8 Sekunden nicht in Gang kommt
 - 1.3.28: Kopieren aufs Netzlaufwerk: Fortschritt und Tempo stimmen wieder (der KDE-Worker liest die Datei selbst – Fortschritt kommt jetzt aus seiner Leseposition)
 - 1.3.27: Seite „Über“ (Optionen ▸ Über, Mehr ▸ Über Neo Explorer): Version, Credits, verwendete Bausteine mit Versionen und fehlenden Paketen, Datenordner; Updater mit Kanälen Stabil (nur Releases) und Beta (jede neue Version), automatische Prüfung höchstens einmal am Tag, Aktualisieren per Klick (bauen + installieren, KDE fragt nach dem Passwort), Knopf zum Neustarten
