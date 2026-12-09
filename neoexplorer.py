@@ -55,7 +55,7 @@ from PySide6.QtCore import (QByteArray, QDate, QDateTime, QFileSystemWatcher, QP
 from PySide6.QtGui import (QAbstractFileIconProvider, QColor, QDesktopServices, QGuiApplication, QIcon, QImage,
                            QCursor, QDrag, QWindow, QFont, QFontMetrics, QMouseEvent, QImageReader, QKeySequence, QPainter, QPalette, QPen, QPixmap, QShortcut,
                            QStandardItem, QStandardItemModel)
-from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
+from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QColorDialog, QComboBox, QDialog, QDialogButtonBox,
                                QBoxLayout, QFileIconProvider, QFileSystemModel, QFormLayout, QFrame, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
                                QColumnView, QListView, QListWidget, QListWidgetItem, QMainWindow, QSizePolicy, QStyle, QMenu, QMessageBox, QPlainTextEdit, QProgressBar, QProgressDialog, QPushButton,
                                QScrollArea, QScrollBar, QSlider, QSpinBox, QSplitter, QStackedWidget, QStyledItemDelegate,
@@ -64,7 +64,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComb
 
 APP_NAME = "Neo Explorer"
 APP_ID = "neoexplorer"
-VERSION = "1.3.20"
+VERSION = "1.3.21"
 
 LOCALE = QLocale(QLocale.German, QLocale.Germany)
 MIME_DB = QMimeDatabase()
@@ -374,6 +374,9 @@ DEFAULTS = {
     "neoNavIcons": False,
     "neoMediaIcons": True,      # Audio-/Videodateien mit den eigenen Neo11-Symbolen (blau, mit Formatkürzel)       # eigene Neo11-Navigationssymbole statt der aus dem Symbolpaket
     "accent": "silver",
+    "accentCustom": "#3d8fe0",  # eigene Akzentfarbe („…“ in der Palette)
+    "bgColor": "",              # Hintergrund: "" = Neo11-Standard, "light" = hell, sonst Farbe (#rrggbb)
+    "neonoteColors": False,     # Akzent und Hintergrund von NeoNote übernehmen
     "iconTheme": "auto",        # auto | system | win11 | breeze | breeze-dark
     "fontSize": 10,
     "density": "normal",        # compact | normal | spacious
@@ -488,14 +491,141 @@ CTX_CUSTOM_DEFAULT = [
      "types": "text/*;application/json;application/xml;application/x-shellscript;application/x-desktop", "icon": "kate"},
 ]
 
-ACCENTS = {  # Name, Farbe auf dunklem Grund, Farbe auf hellem Grund
+ACCENTS = {  # Name, Farbe auf dunklem Grund, Farbe auf hellem Grund – Werte wie in NeoNote
     "silver": ("Silber (Neo11)", "#a8a8a8", "#7a7a7a"),
-    "blue": ("Blau", "#60cdff", "#005fb8"),
-    "green": ("Grün", "#6ccb5f", "#0f7b0f"),
-    "purple": ("Lila", "#d4a5ff", "#7b3fd0"),
-    "orange": ("Orange", "#ffb168", "#c75000"),
-    "red": ("Rot", "#ff99a4", "#c42b1c"),
+    "blue": ("Blau", "#3d8fe0", "#1f6fc0"),
+    "teal": ("Türkis", "#1fb5ad", "#0f8a84"),
+    "green": ("Grün", "#43b05c", "#2a8a40"),
+    "gold": ("Gold", "#d4a72c", "#9a7410"),
+    "orange": ("Orange", "#f08a24", "#c06010"),
+    "red": ("Rot", "#e5484d", "#c42b30"),
+    "pink": ("Pink", "#e84393", "#c02270"),
+    "purple": ("Violett", "#8e6cf0", "#6a48d0"),
+    "white": ("Weiß", "#eef0f3", "#5c6470"),
 }
+
+BACKGROUNDS = [  # Wert für bgColor, Name, Farbe – "" = Neo11-Standard, "light" = helles Design
+    ("", "Neo11 (Standard)", "#1f1f1f"), ("#14171c", "Graphit", "#14171c"), ("#1f2023", "Anthrazit", "#1f2023"),
+    ("#0e1322", "Mitternacht", "#0e1322"), ("#252a33", "Schiefer", "#252a33"), ("#030303", "Schwarz", "#030303"),
+    ("#1d1520", "Aubergine", "#1d1520"), ("#0f1a15", "Wald", "#0f1a15"), ("light", "Hell", "#f3f3f3"),
+]
+
+
+def _mix(a, b, t):
+    a, b = QColor(a), QColor(b)
+    return QColor(round(a.red() + (b.red() - a.red()) * t), round(a.green() + (b.green() - a.green()) * t),
+                  round(a.blue() + (b.blue() - a.blue()) * t)).name()
+
+
+def tinted_colors(base, bg, light):
+    """Flächenfarben aus einer Hintergrundfarbe ableiten (wie die Hintergründe in NeoNote)."""
+    c = dict(base)
+    if light:
+        c.update(window=bg, side=bg, strip=_mix(bg, "#000000", 0.05), bar=_mix(bg, "#ffffff", 0.5))
+        return c
+    w = lambda t: _mix(bg, "#ffffff", t)  # noqa: E731
+    c.update(window=bg, side=bg, strip=_mix(bg, "#000000", 0.15), bar=w(0.05), base=_mix(bg, "#000000", 0.08),
+             field=w(0.09), fieldBorder=w(0.14), fieldFocus=_mix(bg, "#000000", 0.08), border=w(0.1),
+             menu=w(0.07), menuBorder=w(0.15), button=w(0.1), buttonBorder=w(0.17), buttonHover=w(0.14))
+    return c
+
+
+def neonote_colors():
+    """Akzent und Hintergrund aus NeoNote lesen (nur lesen – NeoNote wird nicht verändert)."""
+    files = [QSettings("NeoNote", "NeoNote").fileName()]
+    files += [str(p) for p in Path.home().glob(".var/app/*/config/NeoNote/NeoNote.conf")]
+    for f in files:
+        if not os.path.isfile(f):
+            continue
+        st = QSettings(f, QSettings.IniFormat)
+        acc, bg = st.value("theme/accent", ""), st.value("theme/bg", "")
+        if QColor(str(acc)).isValid() or QColor(str(bg)).isValid():
+            return (str(acc) if QColor(str(acc)).isValid() else None, str(bg) if QColor(str(bg)).isValid() else None)
+    return None, None
+
+
+class SwatchRow(QWidget):
+    """Runde Farbfelder wie in NeoNote ▸ Darstellung – gewähltes Feld mit Ring, „…“ für eigene Farbe."""
+
+    def __init__(self, items, current, pick, custom=None):
+        super().__init__()
+        self.items, self.current, self.pick, self.custom = items, current, pick, custom
+        self.hover = -1
+        self.D, self.G = 26, 8
+        self.setMouseTracking(True)
+        n = len(items) + (1 if custom else 0)
+        self.setFixedSize(n * (self.D + self.G) + 4, self.D + 8)
+
+    def _rect(self, i):
+        return QRectF(4 + i * (self.D + self.G), 4, self.D, self.D)
+
+    def _at(self, pos):
+        for i in range(len(self.items) + (1 if self.custom else 0)):
+            if self._rect(i).adjusted(-3, -3, 3, 3).contains(QPointF(pos)):
+                return i
+        return -1
+
+    def set_current(self, value):
+        self.current = value
+        self.update()
+
+    def paintEvent(self, _e):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        known = [v for v, _l, _c in self.items]
+        for i, (value, _label, color) in enumerate(self.items):
+            self._dot(p, i, QColor(color), value == self.current)
+        if self.custom:
+            i = len(self.items)
+            cur = self.current not in known
+            r = self._rect(i)
+            col = QColor(self.custom()) if cur else None
+            if col is not None and col.isValid():
+                self._dot(p, i, col, True)
+            else:
+                p.setPen(QPen(QColor(150, 150, 150, 200 if self.hover == i else 140), 1.2))
+                p.setBrush(Qt.NoBrush)
+                p.drawEllipse(r.adjusted(1, 1, -1, -1))
+            p.setPen(QColor("#1c1c1c") if col is not None and col.lightness() > 150 else QColor("#e6e6e6"))
+            f = p.font()
+            f.setBold(True)
+            p.setFont(f)
+            p.drawText(r, Qt.AlignCenter, "…")
+        p.end()
+
+    def _dot(self, p, i, col, sel):
+        r = self._rect(i)
+        if sel:
+            p.setPen(QPen(QColor(self.palette().color(QPalette.WindowText)), 2))
+            p.setBrush(Qt.NoBrush)
+            p.drawEllipse(r.adjusted(-3, -3, 3, 3))
+        p.setPen(QPen(QColor(128, 128, 128, 120), 1))
+        p.setBrush(col)
+        d = 0 if self.hover == i or sel else 2
+        p.drawEllipse(r.adjusted(d, d, -d, -d))
+
+    def mouseMoveEvent(self, e):
+        i = self._at(e.position().toPoint())
+        if i != self.hover:
+            self.hover = i
+            n = len(self.items)
+            self.setToolTip(self.items[i][1] if 0 <= i < n else ("Eigene Farbe …" if i == n else ""))
+            self.update()
+
+    def leaveEvent(self, _e):
+        self.hover = -1
+        self.update()
+
+    def mouseReleaseEvent(self, e):
+        i = self._at(e.position().toPoint())
+        if 0 <= i < len(self.items):
+            self.pick(self.items[i][0])
+        elif i == len(self.items) and self.custom:
+            start = QColor(self.custom() or "#3d8fe0")
+            col = QColorDialog.getColor(start, self, "Eigene Farbe")
+            if col.isValid():
+                self.pick(None, col.name())
+
 
 DARK = dict(strip="#1a1a1a", window="#1f1f1f", bar="#272727", side="#1f1f1f", base="#1c1c1c", field="#2f2f2f",
             fieldBorder="#3a3a3a", fieldFocus="#1c1c1c", text="#e6e6e6", textStrong="#ffffff", textDim="#b5b5b5",
@@ -6819,9 +6949,38 @@ class OptionsDialog(QDialog):
 
         # ── Darstellung ──
         w, f = page()
-        f.addRow("Design:", combo("theme", [("dark", "Dunkel"), ("light", "Hell"), ("system", "Wie das System")]))
+        theme_box = combo("theme", [("dark", "Dunkel"), ("light", "Hell"), ("system", "Wie das System")])
+        f.addRow("Design:", theme_box)
         f.addRow("", check("listsLight", "Helle Listen bei dunklem Design (Seitenleiste, Dateiliste, Vorschau)"))
-        f.addRow("Akzentfarbe:", combo("accent", [(k, v[0]) for k, v in ACCENTS.items()]))
+
+        def pick_accent(value, custom=None):
+            if custom:
+                self.set("accentCustom", custom)
+                value = "custom"
+            self.set("accent", value)
+            acc_row.set_current(value)
+        acc_row = SwatchRow([(k, v[0], v[1]) for k, v in ACCENTS.items()], get("accent"), pick_accent,
+                            custom=lambda: get("accentCustom"))
+        f.addRow("Akzentfarbe:", acc_row)
+
+        def pick_bg(value, custom=None):
+            value = custom or value
+            if value == "light":
+                theme_box.setCurrentIndex(theme_box.findData("light"))
+            elif get("theme") != "dark":
+                theme_box.setCurrentIndex(theme_box.findData("dark"))
+            self.set("bgColor", "" if value == "light" else value)
+            bg_row.set_current(value)
+        cur_bg = "light" if get("theme") == "light" and not get("bgColor") else get("bgColor")
+        bg_row = SwatchRow(BACKGROUNDS, cur_bg, pick_bg,
+                           custom=lambda: get("bgColor") if get("bgColor") not in [v for v, _l, _c in BACKGROUNDS] else None)
+        f.addRow("Hintergrund:", bg_row)
+        nn = check("neonoteColors", "Farben von NeoNote übernehmen (Akzent und Hintergrund)")
+        have_nn = any(neonote_colors())
+        nn.setEnabled(have_nn or get("neonoteColors"))
+        if not have_nn:
+            nn.setToolTip("NeoNote-Einstellungen nicht gefunden")
+        f.addRow("", nn)
         f.addRow("Symbole:", combo("iconTheme", [("auto", "Automatisch (Win11, wenn installiert)"), ("system", "Wie das System"),
                                                 ("win11", "Win11"), ("breeze", "Breeze"), ("breeze-dark", "Breeze Dark")]))
         found = [t for t in installed_icon_themes() if t.lower().startswith("win11")]
@@ -8610,11 +8769,27 @@ class Explorer(QMainWindow):
         theme = cfg["theme"]
         if theme == "system":
             theme = "light" if QGuiApplication.styleHints().colorScheme() == Qt.ColorScheme.Light else "dark"
-        light = theme == "light"
+        nn_acc, nn_bg = neonote_colors() if cfg["neonoteColors"] else (None, None)
+        bg = nn_bg or cfg["bgColor"]
+        if bg == "light":
+            light, bg = True, ""
+        elif bg and QColor(bg).isValid() and (nn_bg or theme != "light" or QColor(bg).lightness() > 150):
+            light = QColor(bg).lightness() > 150     # dunkler Hintergrund gilt nur, solange Design nicht „Hell“ ist
+        else:
+            light, bg = theme == "light", ""
         self.colors = c = dict(LIGHT if light else DARK)
+        if bg:
+            self.colors = c = tinted_colors(c, QColor(bg).name(), light)
         _name, on_dark, on_light = ACCENTS.get(cfg["accent"], ACCENTS["silver"])
+        silver = cfg["accent"] == "silver"
+        own = nn_acc or (cfg["accentCustom"] if cfg["accent"] == "custom" else None)
+        if own and QColor(own).isValid():
+            on_dark = QColor(own).name()
+            on_light = QColor(own).darker(130).name() if QColor(own).lightness() > 120 else on_dark
+            silver = False
+        self.accent_silver = silver
         accent = on_light if light else on_dark
-        if cfg["accent"] == "silver":
+        if silver:
             c.update(accent=accent, accentStrong="#8a8a8a" if light else "#6e6e6e",
                      sel="rgba(0,0,0,0.09)" if light else "rgba(255,255,255,0.13)")
         else:
@@ -8674,7 +8849,7 @@ class Explorer(QMainWindow):
         lists_light = self.lists_light = cfg["listsLight"] and not light
         if lists_light:
             lc = dict(LIGHT)
-            if cfg["accent"] == "silver":
+            if silver:
                 lc.update(accent=on_light, accentStrong="#8a8a8a", sel="rgba(0,0,0,0.09)")
             else:
                 lc.update(accent=on_light, accentStrong=on_light, sel=hex_rgba(on_light, 0.15))
@@ -10423,7 +10598,7 @@ class Explorer(QMainWindow):
             w = max(22, p.fontMetrics().horizontalAdvance(txt) + 12)
             badge = QRectF(pm.width() - w - 2, pm.height() - 24, w, 20)
             p.setPen(Qt.NoPen)
-            p.setBrush(QColor(self.colors["accent"]) if self.cfg["accent"] != "silver" else QColor("#3b82e6"))
+            p.setBrush(QColor(self.colors["accent"]) if not getattr(self, "accent_silver", True) else QColor("#3b82e6"))
             p.drawRoundedRect(badge, 10, 10)
             p.setPen(QColor("#ffffff"))
             p.drawText(badge, Qt.AlignCenter, txt)
