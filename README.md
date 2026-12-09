@@ -27,6 +27,7 @@ Written in Python with PySide6 (Qt 6), German interface.
 - 1.3.16: dropping onto folders works again in the icon views; dragging also starts from anywhere on a selected row/tile
 - 1.3.17: moving files/folders into a folder within the same window works (drop handled by Neo Explorer itself)
 - 1.3.18: much faster start (video player loaded only when needed, folder sizes counted after the window is up, icon theme index cached) and an optional background mode – new windows open instantly, also from „Show in folder“ (Options ▸ Behaviour)
+- 1.3.35: properties: sizes above 2 GiB were shown negative
 - 1.3.34: fixes: "About" was hidden off the edge of the options tab bar and appeared twice in the More menu (now once, silver icon); pale selection clearer and also when switching to another window; "Check after copying" now also applies to the file being copied; drag hint follows Ctrl/Shift/Alt without moving the mouse and no longer sticks on "Copy"
 - 1.3.33: copy window is its own window (not minimized with Neo Explorer, grouped under its taskbar icon), "Always on top" (via KWin on Wayland), copy progress on the taskbar icon; F5 keeps expanded folders and drives in the navigation; servers collapsed at start; cut items shown faded like Windows (Esc cancels); selection turns pale when the list loses focus
 - 1.3.32: direct KIO copying for network drives is on by default again (tested: about 100 MB/s to the NAS, like Dolphin)
@@ -150,6 +151,7 @@ Ein Dateimanager für KDE Plasma, der aussieht und sich bedient wie der Explorer
 - 1.3.16: Ablegen auf Ordner geht in den Symbolansichten wieder; Ziehen startet auch von jeder Stelle einer markierten Zeile/Kachel
 - 1.3.17: Verschieben in einen Ordner im selben Fenster klappt (Ablegen erledigt Neo Explorer selbst)
 - 1.3.18: deutlich schnellerer Start (Video-Wiedergabe erst bei Bedarf, Ordnergrößen nach dem Fensteraufbau, Symbolpaket-Verzeichnis zwischengespeichert) und Hintergrund-Bereitschaft – neue Fenster öffnen sofort, auch über „In Ordner anzeigen“ (Optionen ▸ Verhalten)
+- 1.3.35: Eigenschaften: Größen über 2 GiB wurden negativ angezeigt
 - 1.3.34: Korrekturen: „Über“ lag außerhalb der Reiterleiste der Optionen und stand doppelt im Mehr-Menü (jetzt einmal, silbernes Symbol); blasse Markierung deutlicher, auch beim Wechsel in ein anderes Fenster; „Nach dem Kopieren prüfen“ gilt jetzt auch für die gerade laufende Datei; Ziehen-Hinweis folgt Strg/Umschalt/Alt auch ohne Mausbewegung und hängt nicht mehr auf „Kopieren“
 - 1.3.33: Kopierfenster als eigenes Fenster (wird nicht mit Neo Explorer minimiert, liegt unter dessen Taskleisten-Symbol), „Immer im Vordergrund“ (unter Wayland über KWin), Kopierfortschritt auf dem Taskleisten-Symbol; F5 lässt aufgeklappte Ordner und Laufwerke in der Navigation offen; Server beim Start eingeklappt; ausgeschnittene Elemente blass wie bei Windows (Esc bricht ab); Markierung wird blass, wenn die Liste den Fokus verliert
 - 1.3.32: Direktes KIO-Kopieren für Netzlaufwerke wieder standardmäßig an (getestet: etwa 100 MB/s aufs NAS, wie Dolphin)

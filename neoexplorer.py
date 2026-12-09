@@ -70,7 +70,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QColo
 
 APP_NAME = "Neo Explorer"
 APP_ID = "neoexplorer"
-VERSION = "1.3.34"
+VERSION = "1.3.35"
 
 LOCALE = QLocale(QLocale.German, QLocale.Germany)
 MIME_DB = QMimeDatabase()
@@ -8881,7 +8881,8 @@ class ServerManager(QDialog):
 # ── Eigenes Eigenschaften-Fenster (Allgemein, Details, Berechtigungen, Vorherige Versionen) ──
 
 class SizeJob(QThread):
-    done = Signal(int, int, int, int)  # Größe, Größe auf Datenträger, Dateien, Ordner
+    # Python-Zahlen statt Qt-int: int ist 32 Bit – ab 2 GiB kamen negative Größen heraus
+    done = Signal(object, object, object, object)  # Größe, Größe auf Datenträger, Dateien, Ordner
 
     def __init__(self, paths, parent=None):
         super().__init__(parent)
