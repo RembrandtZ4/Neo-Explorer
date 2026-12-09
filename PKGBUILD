@@ -1,6 +1,6 @@
 # Maintainer: RembrandtZ4
 pkgname=neo-explorer
-pkgver=1.3.18
+pkgver=1.3.19
 pkgrel=1
 pkgdesc="Windows 11 style file manager for KDE Plasma (Neo11 look)"
 arch=('any')

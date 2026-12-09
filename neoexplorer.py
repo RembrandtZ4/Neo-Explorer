@@ -64,7 +64,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComb
 
 APP_NAME = "Neo Explorer"
 APP_ID = "neoexplorer"
-VERSION = "1.3.18"
+VERSION = "1.3.19"
 
 LOCALE = QLocale(QLocale.German, QLocale.Germany)
 MIME_DB = QMimeDatabase()
@@ -296,6 +296,7 @@ DEFAULTS = {
     "foldersFirst": True,
     "thumbnails": True,
     "windowInProcess": True,    # neues Fenster / Tab herausziehen im laufenden Programm (schnell)
+    "menuShortcuts": True,      # Tastenkürzel in Menüs anzeigen
     "keepRunning": True,        # nach dem letzten Fenster unsichtbar weiterlaufen → neue Fenster sofort
     "autostartBackground": False,  # bei der Anmeldung schon im Hintergrund starten
     "iconGapX": 24,             # Abstand zwischen Symbolen waagrecht (große Symbole, Galerie-Raster)
@@ -3281,11 +3282,12 @@ class FileProxy(QSortFilterProxyModel):
 
     def set_root(self, src_index):
         self.root_source = src_index
-        self.invalidateFilter()
+        refilter(self)
 
     def set_pattern(self, text):
         self.pattern = text.casefold()
-        self.invalidateFilter()
+        self._match = name_matcher(text) if text.strip() else None
+        refilter(self)
 
     def hidden_names(self, folder):
         """Namen aus der .hidden-Datei eines Ordners (wie Dolphin/KDE)."""
@@ -3307,9 +3309,9 @@ class FileProxy(QSortFilterProxyModel):
 
     def filterAcceptsRow(self, row, parent):
         if parent == self.root_source:
-            if self.pattern:
+            if self.pattern and getattr(self, "_match", None) is not None:
                 name = self.fs.fileName(self.fs.index(row, 0, parent))
-                if self.pattern not in name.casefold():
+                if not self._match(name):
                     return False
             if not self.show_hidden:
                 folder = self.fs.filePath(parent)
@@ -3610,6 +3612,37 @@ class CancelTask(Exception):
     pass
 
 
+def copy_meta(sp, dp, res=None):
+    """Zeitstempel, Rechte und Zusatzinfos übernehmen – ohne die Kopie als fehlgeschlagen zu werten.
+    Auf NAS/SMB/NFS lassen sich Rechte oder erweiterte Attribute oft nicht setzen (EPERM/ENOTSUP);
+    die Datei selbst ist dann trotzdem vollständig kopiert."""
+    try:
+        shutil.copystat(sp, dp, follow_symlinks=False)
+        return
+    except OSError:
+        pass
+    try:
+        st = os.stat(sp, follow_symlinks=False)
+        os.utime(dp, ns=(st.st_atime_ns, st.st_mtime_ns), follow_symlinks=False)
+    except (OSError, NotImplementedError):
+        pass
+    if res is not None:
+        res["meta_warn"] = res.get("meta_warn", 0) + 1
+
+
+def plain_error(e):
+    """Fehlermeldung verständlich auf Deutsch."""
+    import errno as _en
+    no = getattr(e, "errno", None)
+    text = {_en.ENOSPC: "Nicht genug Speicherplatz auf dem Ziel", _en.EACCES: "Keine Berechtigung",
+            _en.EPERM: "Vorgang nicht erlaubt", _en.ENOENT: "Datei nicht (mehr) vorhanden",
+            _en.EROFS: "Ziel ist schreibgeschützt", _en.ENAMETOOLONG: "Name zu lang für das Ziel",
+            _en.EIO: "Lese-/Schreibfehler", _en.ETIMEDOUT: "Zeitüberschreitung (Netzwerk)",
+            _en.EHOSTUNREACH: "Netzwerkziel nicht erreichbar", _en.ENOTCONN: "Netzwerkverbindung getrennt",
+            _en.EINVAL: "Ungültiger Name für das Ziel (z. B. Zeichen wie : ? * auf NTFS/SMB)"}.get(no)
+    return f"{text} ({e.strerror or e})" if text else str(e)
+
+
 class CopyEngine(QThread):
     """Arbeitet eine Warteschlange von Kopier-/Verschiebeaufträgen nacheinander ab."""
     status = Signal(dict)
@@ -3748,7 +3781,7 @@ class CopyEngine(QThread):
     def _run_task(self, task):
         move, jobs = task["move"], task["jobs"]
         res = {"move": move, "done": [], "errors": [], "verify_failed": [], "verified": 0, "cancelled": False,
-               "target": task["target"]}
+               "target": task["target"], "failed": [], "meta_warn": 0}
         self._snap = {"move": move, "target": task["target"], "name": "Wird vorbereitet …", "src": "",
                       "file_done": 0, "file_total": 0, "bytes_done": 0, "bytes_total": 0, "files_done": 0,
                       "files_total": 0, "verify_done": 0, "verify_total": 0, "verifying": False,
@@ -3788,7 +3821,8 @@ class CopyEngine(QThread):
                 res["cancelled"] = True
                 break
             except Exception as e:  # noqa: BLE001
-                res["errors"].append(f"{os.path.basename(src)}: {e}")
+                res["errors"].append(f"{os.path.basename(src)}: {plain_error(e)}")
+                res["failed"].append((src, dst))
         self._snap["name"] = ""
         self._emit(True)
         self.task_done.emit(res)
@@ -3826,12 +3860,11 @@ class CopyEngine(QThread):
                 raise
             except Exception as e:  # noqa: BLE001
                 ok = False
-                res["errors"].append(f"{os.path.basename(sp)}: {e}")
+                res["errors"].append(f"{os.path.basename(sp)}: {plain_error(e)}")
+                if kind == "file":
+                    res["failed"].append((sp, dp))
         for sp, dp in reversed(dirs):
-            try:
-                shutil.copystat(sp, dp)
-            except OSError:
-                pass
+            copy_meta(sp, dp, res)
         return ok
 
     def _copy_file(self, sp, dp, size, res):
@@ -3863,7 +3896,7 @@ class CopyEngine(QThread):
                 fo.flush()
                 os.fsync(fo.fileno())
                 drop_cache(fo.fileno())
-        shutil.copystat(sp, dp, follow_symlinks=False)
+        copy_meta(sp, dp, res)
         s["files_done"] += 1
         if h is not None:
             s["verifying"] = True
@@ -3972,6 +4005,78 @@ def neo_frame(dlg, win, closable=True):
         dlg.setStyleSheet(f"QDialog#{name} {{ background: transparent; }}")
     elif cfg["ownTitlebar"]:
         dlg.setStyleSheet(f"QDialog#{name} {{ border: 1px solid {c['border']}; }}")
+
+
+class CopyReport(QDialog):
+    """Ergebnis eines Kopierauftrags mit Problemen – im Neo-Look, mit Grund je Datei, Kopieren der Liste und
+    erneutem Versuch für die fehlgeschlagenen Dateien."""
+
+    def __init__(self, explorer, r):
+        super().__init__(explorer)
+        self.ex, self.r = explorer, r
+        self.setWindowTitle("Kopieren – Probleme")
+        self.setAttribute(Qt.WA_DeleteOnClose)
+        self.resize(620, 420)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(20, 16, 20, 16)
+        lay.setSpacing(8)
+        n_err, n_ver = len(r["errors"]), len(r["verify_failed"])
+        ok = len(r["done"])
+        head = QLabel(f"<b>{ok} Element{'' if ok == 1 else 'e'} übertragen</b>"
+                      + (f" · {n_err} nicht übertragen" if n_err else "")
+                      + (f" · {n_ver} weichen vom Original ab" if n_ver else ""))
+        head.setTextFormat(Qt.RichText)
+        lay.addWidget(head)
+        self.list = QListWidget()
+        for t in r["verify_failed"]:
+            it = QListWidgetItem("Abweichung: " + t)
+            it.setForeground(QColor("#ff9b8a"))
+            self.list.addItem(it)
+        for t in r["errors"]:
+            it = QListWidgetItem(t)
+            it.setForeground(QColor("#ff9b8a"))
+            self.list.addItem(it)
+        lay.addWidget(self.list, 1)
+        if r.get("meta_warn"):
+            hint = QLabel(f"Hinweis: Bei {r['meta_warn']} Element{'' if r['meta_warn'] == 1 else 'en'} konnten Rechte "
+                          "oder Zusatzinfos auf dem Ziel nicht übernommen werden – der Inhalt ist vollständig kopiert.")
+            hint.setWordWrap(True)
+            hint.setObjectName("dim")
+            lay.addWidget(hint)
+        row = QHBoxLayout()
+        b_copy = QPushButton("Liste kopieren")
+        b_copy.clicked.connect(self._copy_list)
+        row.addWidget(b_copy)
+        row.addStretch(1)
+        self.b_retry = QPushButton("Fehlgeschlagene erneut versuchen")
+        self.b_retry.setEnabled(bool(r.get("failed")))
+        self.b_retry.clicked.connect(self._retry)
+        row.addWidget(self.b_retry)
+        b_close = QPushButton("Schließen")
+        b_close.clicked.connect(self.close)
+        row.addWidget(b_close)
+        for b in (b_copy, self.b_retry, b_close):
+            b.setObjectName("copybtn")
+        lay.addLayout(row)
+        self.setObjectName("copywin")
+        neo_frame(self, explorer)
+        c = explorer.colors
+        self.setStyleSheet(self.styleSheet() +
+                           f"QPushButton#copybtn {{ background: {c['hover']}; color: {c['text']}; border: 1px solid "
+                           f"{c['buttonBorder']}; border-radius: 6px; padding: 5px 14px; }}"
+                           f"QPushButton#copybtn:hover {{ background: {c.get('hover2', c['buttonHover'])}; }}"
+                           f"QPushButton#copybtn:disabled {{ color: {c['textDim']}; }}"
+                           f"QListWidget {{ background: transparent; border: 1px solid {c['fieldBorder']}; border-radius: 6px; }}")
+
+    def _copy_list(self):
+        lines = [self.list.item(i).text() for i in range(self.list.count())]
+        QGuiApplication.clipboard().setText("\n".join(lines))
+
+    def _retry(self):
+        jobs = [(sp, dp) for sp, dp in self.r.get("failed", []) if os.path.exists(sp)]
+        if jobs:
+            self.ex.run_jobs(jobs, self.r["move"])
+        self.close()
 
 
 class NeoBar(QWidget):
@@ -4525,6 +4630,38 @@ def set_kde_blur(widget, on, radius=0):
         return True
     except Exception:  # noqa: BLE001
         return False
+
+
+MENU_SHORTCUTS = {
+    "Ordner": "Ctrl+Shift+N", "Neuer Ordner": "Ctrl+Shift+N", "Textdokument": "Ctrl+Alt+N",
+    "Ausschneiden": "Ctrl+X", "Kopieren": "Ctrl+C", "Einfügen": "Ctrl+V", "Umbenennen": "F2",
+    "Löschen": "Del", "In den Papierkorb": "Del", "In den Papierkorb verschieben": "Del",
+    "Endgültig löschen": "Shift+Del", "Eigenschaften": "Alt+Return", "Duplizieren": "Ctrl+D",
+    "Alles auswählen": "Ctrl+A", "Rückgängig": "Ctrl+Z", "Wiederholen": "Ctrl+Y", "Aktualisieren": "F5",
+    "In neuem Fenster öffnen": "Ctrl+N", "Neuer Tab": "Ctrl+T", "Als Pfad kopieren": "Ctrl+Shift+C",
+    "Ausgeblendete Elemente anzeigen": "Ctrl+H", "Vorschaufenster": "Alt+P",
+}
+
+
+def show_menu_shortcuts(menu, on=True):
+    """Tastenkürzel grau rechts neben Menüeinträgen anzeigen (nur Anzeige – ausgelöst wird über QShortcut)."""
+    if not on:
+        return
+    for a in menu.actions():
+        sub = a.menu()
+        if sub is not None:
+            show_menu_shortcuts(sub, on)
+            continue
+        if a.isSeparator() or not a.shortcut().isEmpty():
+            if not a.shortcut().isEmpty():
+                a.setShortcutVisibleInContextMenu(True)
+            continue
+        text = a.text().replace("&", "").rstrip(" …").strip()
+        key = MENU_SHORTCUTS.get(text)
+        if key:
+            a.setShortcut(QKeySequence(key))
+            a.setShortcutContext(Qt.WidgetShortcut)      # löst nicht doppelt aus
+            a.setShortcutVisibleInContextMenu(True)
 
 
 def round_menu(menu):
@@ -5331,11 +5468,57 @@ class WalkJob(QThread):
 
 
 def name_matcher(text):
-    text = text.strip().lower()
-    if any(c in text for c in "*?["):
-        return lambda n: fnmatch.fnmatch(n.lower(), text)
-    words = text.split()
-    return lambda n: all(w in n.lower() for w in words)
+    """Suchbegriff wie im Windows-Explorer: `*` und `*.*` = alles (auch Ordner und Dateien ohne Endung),
+    `*.mp4` / `foto?.jpg` = Platzhalter, `.mp4` = Endung, mehrere Wörter = alle müssen vorkommen.
+    Groß-/Kleinschreibung egal."""
+    tokens = [t for t in text.strip().casefold().split() if t]
+    tokens = [t for t in tokens if t not in ("*", "*.*")]
+    if not tokens:
+        return lambda n: True
+    tests = []
+    for t in tokens:
+        if any(c in t for c in "*?["):
+            if t.endswith(".*") and "." not in t[:-2].replace("*", ""):
+                stem = t[:-2]                               # „bild*.*“ = Name beginnt so, Endung egal
+                tests.append(lambda n, s=stem: fnmatch.fnmatchcase(n, s) or fnmatch.fnmatchcase(n.rsplit(".", 1)[0], s))
+            else:
+                tests.append(lambda n, t=t: fnmatch.fnmatchcase(n, t))
+        elif t.startswith(".") and t.count(".") == 1:
+            tests.append(lambda n, t=t: n.endswith(t))     # „.mp4“ = Endung
+        else:
+            tests.append(lambda n, t=t: t in n)
+    return lambda n: all(f(n.casefold()) for f in tests)
+
+
+def refilter(proxy):
+    """Filter neu anwenden – ohne die veraltete invalidateFilter() (Warnung im Terminal ab Qt 6.10)."""
+    if hasattr(proxy, "beginFilterChange") and hasattr(proxy, "endFilterChange"):
+        try:
+            proxy.beginFilterChange()
+            proxy.endFilterChange()
+            return
+        except Exception:  # noqa: BLE001
+            pass
+    proxy.invalidate()
+
+
+class NameFilterProxy(QSortFilterProxyModel):
+    """Filter für Ergebnislisten mit denselben Suchregeln wie überall (Platzhalter wie Windows)."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._match = None
+
+    def set_query(self, text):
+        q = (text or "").strip()
+        self._match = name_matcher(q) if q else None
+        refilter(self)
+
+    def filterAcceptsRow(self, row, parent):
+        if self._match is None:
+            return True
+        idx = self.sourceModel().index(row, 0, parent)
+        return self._match(str(idx.data(Qt.DisplayRole) or ""))
 
 
 PATH_ROLE = Qt.UserRole
@@ -5360,7 +5543,7 @@ class ResultsPage(QWidget):
         self.model = QStandardItemModel(0, 4)
         self.model.setHorizontalHeaderLabels(["Name", "Ordner", "Änderungsdatum", "Größe"])
         self.model.setSortRole(SORT_ROLE)
-        self.filter = QSortFilterProxyModel()
+        self.filter = NameFilterProxy()
         self.filter.setSourceModel(self.model)
         self.filter.setSortRole(SORT_ROLE)
         self.filter.setFilterCaseSensitivity(Qt.CaseInsensitive)
@@ -5500,7 +5683,7 @@ class ResultsPage(QWidget):
         try:
             self.model.removeRows(0, self.model.rowCount())
             self.items = {}
-            self.filter.setFilterFixedString("")
+            self.filter.set_query("")
         finally:
             for sm in sms:
                 sm.blockSignals(False)
@@ -6116,7 +6299,7 @@ class DrivesPage(QWidget):
         d = it.data(DRIVE_ROLE)
         return d.get("root") if d else None
 
-    def _fill_folders(self, pattern):
+    def _fill_folders(self, match=lambda n: True):
         fl = self.folder_list
         fl.clear()
         show = self.win.cfg["pcFolders"]
@@ -6129,7 +6312,7 @@ class DrivesPage(QWidget):
                                     ("Musik", QStandardPaths.MusicLocation, "folder-music"),
                                     ("Videos", QStandardPaths.MoviesLocation, "folder-videos")):
                 path = loc(key)
-                if not path or not os.path.isdir(path) or os.path.abspath(path) == HOME or pattern not in name.casefold():
+                if not path or not os.path.isdir(path) or os.path.abspath(path) == HOME or not match(name):
                     continue
                 it = QListWidgetItem(theme_icon(icon, "folder"), name)
                 it.setData(Qt.UserRole, path)
@@ -6162,12 +6345,12 @@ class DrivesPage(QWidget):
 
     def fill(self, pattern=""):
         drives = drive_list()
-        pattern = pattern.casefold()
-        self._fill_folders(pattern)
+        match = name_matcher(pattern)
+        self._fill_folders(match)
         for key, (head, lst) in self.lists.items():
             lst.setGridSize(QSize(330, 76 + self.win.cfg["barHeight"]))
             lst.clear()
-            items = [d for d in drives if d["net"] == (key == "net") and pattern in d["name"].casefold()]
+            items = [d for d in drives if d["net"] == (key == "net") and match(d["name"])]
             for d in items:
                 it = QListWidgetItem(d["name"])
                 it.setData(DRIVE_ROLE, d)
@@ -6179,7 +6362,7 @@ class DrivesPage(QWidget):
             head.setVisible(bool(items))
             lst.setVisible(bool(items))
             self._fit(lst)
-        return sum(1 for d in drives if pattern in d["name"].casefold())
+        return sum(1 for d in drives if match(d["name"]))
 
     def _fit(self, lst):
         if not lst.count():
@@ -6713,6 +6896,7 @@ class OptionsDialog(QDialog):
         f.addRow("Suche:", check("searchSub", "Suche schließt Unterordner ein"))
         f.addRow("Tabs:", check("tabDragOut", "Tab herausziehen öffnet ein eigenes Fenster"))
         f.addRow("", check("windowInProcess", "Neue Fenster im laufenden Programm öffnen (schneller)"))
+        f.addRow("Menüs:", check("menuShortcuts", "Tastenkürzel in Menüs anzeigen (z. B. Neu ▸ Ordner  Strg+Umschalt+N)"))
         f.addRow("Start:", check("keepRunning", "Im Hintergrund bereithalten – neue Fenster öffnen sofort"))
         f.addRow("", check("autostartBackground", "Schon bei der Anmeldung im Hintergrund starten"))
         f.addRow("Markieren:", check("checkBoxes", "Kontrollkästchen zum Markieren anzeigen"))
@@ -8185,6 +8369,9 @@ class Explorer(QMainWindow):
         sc("Shift+Delete", self.delete_permanently)
         sc("Ctrl+A", self.select_all)
         sc("Ctrl+Shift+N", self.new_folder)
+        sc("Ctrl+Alt+N", self.new_text_file)
+        sc("Ctrl+Shift+C", lambda: QGuiApplication.clipboard().setText(
+            "\n".join(f'"{p}"' if " " in p else p for p in self.selected_paths()) or self.current))
         sc("Ctrl+H", lambda: self.toggle_option("showHidden"))
         sc("Alt+P", lambda: self.toggle_option("previewPane"))
         sc("Alt+Return", self.properties)
@@ -8333,7 +8520,7 @@ class Explorer(QMainWindow):
             self.fs.setFilter(filt)
         if self.proxy.show_hidden != cfg["showHidden"]:
             self.proxy.show_hidden = cfg["showHidden"]
-            self.proxy.invalidateFilter()
+            refilter(self.proxy)
         self.statusw.setVisible(cfg["statusBar"])
         self.preview.setVisible(cfg["previewPane"])
         QTimer.singleShot(0, self.ensure_preview_width)
@@ -8653,7 +8840,7 @@ class Explorer(QMainWindow):
             self.update_status()
             return
         if self.current in VIRTUAL:
-            self.results.filter.setFilterFixedString(text.strip())
+            self.results.filter.set_query(text)
             self.update_status()
             return
         if self.cfg["searchSub"] and not is_network(self.current):
@@ -8723,6 +8910,7 @@ class Explorer(QMainWindow):
                             lambda: self.restore_trash(list(self.results.items)))
                 m.addSeparator()
                 m.addAction(theme_icon("view-refresh"), "Aktualisieren", self.refresh)
+            show_menu_shortcuts(m, self.cfg["menuShortcuts"])
             m.exec(view.viewport().mapToGlobal(pos))
             return
         if sel:
@@ -8748,6 +8936,7 @@ class Explorer(QMainWindow):
                 m.addAction(theme_icon("edit-clear-history", "edit-clear"), "Liste leeren …", self.clear_recent)
             if self.current == GALLERY:
                 m.addAction(theme_icon("folder-add", "list-add"), "Ordner zum Katalog hinzufügen …", self.add_gallery_folder)
+        show_menu_shortcuts(m, self.cfg["menuShortcuts"])
         m.exec(view.viewport().mapToGlobal(pos))
 
     def add_gallery_folder(self):
@@ -9669,15 +9858,12 @@ class Explorer(QMainWindow):
             if dsts and os.path.dirname(dsts[0]) == self.current and len(dsts) == 1:
                 self.reveal_file(dsts[0])          # wie Windows: die neue Kopie ist markiert
         QTimer.singleShot(200, self.refresh_tree)
-        msg = []
-        if r["verify_failed"]:
-            msg.append("Diese Dateien stimmen nach dem Kopieren NICHT mit dem Original überein:\n\n"
-                       + "\n".join(r["verify_failed"][:15]))
-        if r["errors"]:
-            msg.append("Einige Elemente konnten nicht übertragen werden:\n\n" + "\n".join(r["errors"][:15]))
-        if msg:
-            QMessageBox.warning(self, APP_NAME, "\n\n".join(msg))
         self.update_status()
+        if r["verify_failed"] or r["errors"]:
+            CopyReport(self, r).show()
+        elif r.get("meta_warn"):
+            self.status.setText(f"Fertig – bei {r['meta_warn']} Element{'' if r['meta_warn'] == 1 else 'en'} konnten "
+                                "Rechte/Zusatzinfos auf dem Ziel nicht übernommen werden (Inhalt ist vollständig)")
         if r["verified"] and not r["verify_failed"]:
             self.status.setText(f"{r['verified']} Datei{'' if r['verified'] == 1 else 'en'} kopiert und geprüft – alles in Ordnung")
 
@@ -9785,6 +9971,7 @@ class Explorer(QMainWindow):
         if tdir:
             menu.addAction(theme_icon("folder-templates", "folder"), "Vorlagen-Ordner öffnen",
                            lambda: self.navigate(tdir))
+        show_menu_shortcuts(menu, self.cfg["menuShortcuts"])
 
     # ── Ziehen & Ablegen: Aktion wie Windows, Hinweis neben dem Zeiger ──
     def drop_action_for(self, mime, target):
@@ -10506,6 +10693,7 @@ class Explorer(QMainWindow):
                 m.addAction(theme_icon("view-visible", "visibility"), "Ausgeblendete Elemente wieder einblenden …",
                             self.unhide_dialog)
             m.addAction(theme_icon("document-properties"), "Eigenschaften", lambda: self.properties([self.current]))
+        show_menu_shortcuts(m, self.cfg["menuShortcuts"])
         m.exec(view.viewport().mapToGlobal(pos))
 
     def _ctx_button_row(self, menu, buttons):
@@ -10607,6 +10795,7 @@ class Explorer(QMainWindow):
         m.addSeparator()
         m.addAction(theme_icon("view-more-horizontal-symbolic", "view-more-symbolic", "overflow-menu"),
                     "Weitere Optionen anzeigen", lambda: QTimer.singleShot(0, lambda: self._ctx_more(view, pos)))
+        show_menu_shortcuts(m, self.cfg["menuShortcuts"])
         m.exec(gpos)
 
     # ── Funktionen aus Dolphins Kontextmenü ──
@@ -10765,7 +10954,7 @@ class Explorer(QMainWindow):
                 QMessageBox.warning(self, APP_NAME, f"Ausblenden nicht möglich:\n\n{e}")
                 return
         self.proxy._hidden_cache.clear()
-        self.proxy.invalidateFilter()
+        refilter(self.proxy)
         self.update_status()
 
     def unhide_dialog(self):
