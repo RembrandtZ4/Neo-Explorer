@@ -70,7 +70,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QColo
 
 APP_NAME = "Neo Explorer"
 APP_ID = "neoexplorer"
-VERSION = "1.3.39"
+VERSION = "1.3.40"
 
 LOCALE = QLocale(QLocale.German, QLocale.Germany)
 MIME_DB = QMimeDatabase()
@@ -4354,8 +4354,10 @@ class CopyEngine(QThread):
         moved = s["bytes_done"] + s["verify_done"]
         speed = moved / el
         rest = (s["bytes_total"] - s["bytes_done"]) + (s["verify_total"] - s["verify_done"])
+        res = getattr(self, "_res", None)
+        errs = (len(res["errors"]) + len(res["verify_failed"])) if res else 0
         snap = dict(s, speed=speed, eta=(rest / speed) if speed > 1 else None, paused=self.paused(),
-                    queued=len(self.queue))
+                    queued=len(self.queue), errors=errs)
         self.status.emit(snap)
 
     def _verified(self, n):
@@ -4412,6 +4414,7 @@ class CopyEngine(QThread):
         move, jobs = task["move"], task["jobs"]
         res = {"move": move, "done": [], "errors": [], "verify_failed": [], "verified": 0, "cancelled": False,
                "target": task["target"], "failed": [], "meta_warn": 0}
+        self._res = res
         self._snap = {"move": move, "target": task["target"], "name": "Wird vorbereitet …", "src": "",
                       "file_done": 0, "file_total": 0, "bytes_done": 0, "bytes_total": 0, "files_done": 0,
                       "files_total": 0, "verify_done": 0, "verify_total": 0, "verifying": False,
@@ -5120,7 +5123,8 @@ class CopyWindow(QDialog):
 
     def hideEvent(self, e):
         super().hideEvent(e)
-        taskbar_progress(None)
+        if not _TB_ERROR[0]:                    # Fehler bleibt rot, bis die Fehlerliste zu ist
+            taskbar_progress(None)
 
     def _toggle_pause(self):
         p = not self.engine.paused()
@@ -5128,7 +5132,7 @@ class CopyWindow(QDialog):
         self.btn_pause.setText("Fortsetzen" if p else "Anhalten")
         # Farbe in der Taskleiste sofort umschalten (gelb = angehalten)
         if self.ex.cfg["taskbarProgress"] and _TB_LAST[2] is not None:
-            taskbar_progress(_TB_LAST[2], _TB_LAST[3], p)
+            taskbar_progress(_TB_LAST[2], _TB_LAST[3], p, bool(_TB_LAST[0] and _TB_LAST[0][3]))
 
     def _queue_menu(self, pos):
         it = self.queue.itemAt(pos)
@@ -5162,7 +5166,8 @@ class CopyWindow(QDialog):
                             + " · Kopieren – Neo Explorer")
         if self.ex.cfg["taskbarProgress"]:
             left = max(0, s["files_total"] - s["files_done"])
-            taskbar_progress(frac if s["name"] or s["bytes_done"] else None, left, s["paused"])
+            taskbar_progress(frac if s["name"] or s["bytes_done"] else None, left, s["paused"],
+                             s.get("errors", 0) > 0)
         self.head.setText(f"{pct} %" + ("  – angehalten" if s["paused"] else ""))
         tgt = tgt_plain.replace("&", "&amp;").replace("<", "&lt;")
         self.route.setText(f"{verb} nach <b>{tgt}</b>")
@@ -5186,20 +5191,21 @@ class CopyWindow(QDialog):
         super().closeEvent(e)
 
 
+_TB_ERROR = [False]   # Fehlerliste offen → Symbol bleibt rot
 _TB_LAST = [None, 0.0, None, 0]   # Schlüssel, Zeit, letzter Anteil, letzte Anzahl
 
 
-def taskbar_progress(frac, count=0, paused=False):
+def taskbar_progress(frac, count=0, paused=False, error=False):
     """Fortschritt auf dem Neo-Explorer-Symbol der Taskleiste (Unity-LauncherEntry über D-Bus, kann Plasma).
     frac None = ausblenden. Gesendet über die eigene, dauerhafte D-Bus-Verbindung: Plasma verwirft die
     Anzeige, sobald der Absender vom Bus verschwindet – mit einem kurzlebigen gdbus-Aufruf war sie
     deshalb sofort wieder weg."""
     now = time.monotonic()
-    key = None if frac is None else (round(frac, 2), count, paused)
+    key = None if frac is None else (round(frac, 2), count, paused, error)
     last = _TB_LAST[0]
-    # Drosseln nur bei reinem Fortschritt – Anhalten/Fortsetzen geht sofort raus,
+    # Drosseln nur bei reinem Fortschritt – Anhalten/Fortsetzen/Fehler gehen sofort raus,
     # sonst bliebe die Farbe stehen (während der Pause kommen keine neuen Meldungen)
-    state_changed = last is None or key is None or last[2] != paused
+    state_changed = last is None or key is None or last[2:] != (paused, error)
     if key == last or (not state_changed and now - _TB_LAST[1] < 0.5 and frac < 1):
         return
     _TB_LAST[0], _TB_LAST[1] = key, now
@@ -5211,8 +5217,11 @@ def taskbar_progress(frac, count=0, paused=False):
     if frac is None:
         props = {"progress-visible": False, "count-visible": False, "urgent": False}
     else:
+        # „x-neo-state“ ist ein eigener Zusatz (Neo11 Taskleiste: Fehler = rot, blinkt);
+        # andere Taskleisten kennen nur „urgent“ und zeigen dann ihre Hinweisfarbe
         props = {"progress": float(max(0.0, min(1.0, frac))), "progress-visible": True,
-                 "count": int(count), "count-visible": count > 1, "urgent": bool(paused)}
+                 "count": int(count), "count-visible": count > 1, "urgent": bool(paused or error),
+                 "x-neo-state": "error" if error else ("paused" if paused else "normal")}
     msg = QDBusMessage.createSignal("/de/rembrandtz4/NeoExplorer/launcher", "com.canonical.Unity.LauncherEntry", "Update")
     msg.setArguments([f"application://{APP_ID}.desktop", props])
     QDBusConnection.sessionBus().send(msg)
@@ -13414,7 +13423,15 @@ class Explorer(QMainWindow):
         self.copy_badge.setVisible(True)
 
     def _task_done(self, r):
-        QTimer.singleShot(300, lambda: None if self.engine.busy() else taskbar_progress(None))
+        failed = bool(r["verify_failed"] or r["errors"])
+        if failed and self.cfg["taskbarProgress"]:
+            # Fehler: Symbol bleibt rot stehen, bis die Fehlerliste geschlossen wird
+            _TB_ERROR[0] = True
+            taskbar_progress(1.0, 0, False, True)
+        else:
+            _TB_ERROR[0] = False                   # neuer Auftrag ohne Fehler löst ein altes Rot ab
+            QTimer.singleShot(300, lambda: None if self.engine.busy() or _TB_ERROR[0]
+                              else taskbar_progress(None))
         if r["done"]:
             self.push_undo(("move" if r["move"] else "copy", list(r["done"])))
             dsts = [d for _s, d in r["done"]]
@@ -13433,12 +13450,19 @@ class Explorer(QMainWindow):
         QTimer.singleShot(200, self.refresh_tree)
         self.update_status()
         if r["verify_failed"] or r["errors"]:
-            CopyReport(self, r).show()
+            rep = CopyReport(self, r)
+            rep.destroyed.connect(self._tb_error_done)
+            rep.show()
         elif r.get("meta_warn"):
             self.status.setText(f"Fertig – bei {r['meta_warn']} Element{'' if r['meta_warn'] == 1 else 'en'} konnten "
                                 "Rechte/Zusatzinfos auf dem Ziel nicht übernommen werden (Inhalt ist vollständig)")
         if r["verified"] and not r["verify_failed"]:
             self.status.setText(f"{r['verified']} Datei{'' if r['verified'] == 1 else 'en'} kopiert und geprüft – alles in Ordnung")
+
+    def _tb_error_done(self, *_):
+        _TB_ERROR[0] = False
+        if not self.engine.busy():
+            taskbar_progress(None)
 
     def _copy_idle(self):
         if not self.engine.busy():
