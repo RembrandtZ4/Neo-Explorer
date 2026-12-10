@@ -70,7 +70,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QColo
 
 APP_NAME = "Neo Explorer"
 APP_ID = "neoexplorer"
-VERSION = "1.3.38"
+VERSION = "1.3.39"
 
 LOCALE = QLocale(QLocale.German, QLocale.Germany)
 MIME_DB = QMimeDatabase()
@@ -5126,6 +5126,9 @@ class CopyWindow(QDialog):
         p = not self.engine.paused()
         self.engine.set_paused(p)
         self.btn_pause.setText("Fortsetzen" if p else "Anhalten")
+        # Farbe in der Taskleiste sofort umschalten (gelb = angehalten)
+        if self.ex.cfg["taskbarProgress"] and _TB_LAST[2] is not None:
+            taskbar_progress(_TB_LAST[2], _TB_LAST[3], p)
 
     def _queue_menu(self, pos):
         it = self.queue.itemAt(pos)
@@ -5183,7 +5186,7 @@ class CopyWindow(QDialog):
         super().closeEvent(e)
 
 
-_TB_LAST = [None, 0.0]
+_TB_LAST = [None, 0.0, None, 0]   # Schlüssel, Zeit, letzter Anteil, letzte Anzahl
 
 
 def taskbar_progress(frac, count=0, paused=False):
@@ -5193,9 +5196,14 @@ def taskbar_progress(frac, count=0, paused=False):
     deshalb sofort wieder weg."""
     now = time.monotonic()
     key = None if frac is None else (round(frac, 2), count, paused)
-    if key == _TB_LAST[0] or (frac is not None and now - _TB_LAST[1] < 0.5 and frac < 1):
+    last = _TB_LAST[0]
+    # Drosseln nur bei reinem Fortschritt – Anhalten/Fortsetzen geht sofort raus,
+    # sonst bliebe die Farbe stehen (während der Pause kommen keine neuen Meldungen)
+    state_changed = last is None or key is None or last[2] != paused
+    if key == last or (not state_changed and now - _TB_LAST[1] < 0.5 and frac < 1):
         return
     _TB_LAST[0], _TB_LAST[1] = key, now
+    _TB_LAST[2], _TB_LAST[3] = frac, count
     try:
         from PySide6.QtDBus import QDBusConnection, QDBusMessage
     except ImportError:
