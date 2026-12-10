@@ -70,7 +70,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QColo
 
 APP_NAME = "Neo Explorer"
 APP_ID = "neoexplorer"
-VERSION = "1.3.37"
+VERSION = "1.3.38"
 
 LOCALE = QLocale(QLocale.German, QLocale.Germany)
 MIME_DB = QMimeDatabase()
@@ -5188,28 +5188,26 @@ _TB_LAST = [None, 0.0]
 
 def taskbar_progress(frac, count=0, paused=False):
     """Fortschritt auf dem Neo-Explorer-Symbol der Taskleiste (Unity-LauncherEntry über D-Bus, kann Plasma).
-    frac None = ausblenden."""
-    gdbus = shutil.which("gdbus")
-    if not gdbus:
-        return
+    frac None = ausblenden. Gesendet über die eigene, dauerhafte D-Bus-Verbindung: Plasma verwirft die
+    Anzeige, sobald der Absender vom Bus verschwindet – mit einem kurzlebigen gdbus-Aufruf war sie
+    deshalb sofort wieder weg."""
     now = time.monotonic()
     key = None if frac is None else (round(frac, 2), count, paused)
     if key == _TB_LAST[0] or (frac is not None and now - _TB_LAST[1] < 0.5 and frac < 1):
         return
     _TB_LAST[0], _TB_LAST[1] = key, now
-    if frac is None:
-        props = "{'progress-visible': <false>, 'count-visible': <false>, 'urgent': <false>}"
-    else:
-        props = (f"{{'progress': <{max(0.0, min(1.0, frac)):.3f}>, 'progress-visible': <true>, "
-                 f"'count': <int64 {int(count)}>, 'count-visible': <{'true' if count > 1 else 'false'}>, "
-                 f"'urgent': <{'true' if paused else 'false'}>}}")
     try:
-        subprocess.Popen([gdbus, "emit", "--session", "--object-path", "/de/rembrandtz4/NeoExplorer/launcher",
-                          "--signal", "com.canonical.Unity.LauncherEntry.Update",
-                          f"application://{APP_ID}.desktop", props],
-                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    except OSError:
-        pass
+        from PySide6.QtDBus import QDBusConnection, QDBusMessage
+    except ImportError:
+        return
+    if frac is None:
+        props = {"progress-visible": False, "count-visible": False, "urgent": False}
+    else:
+        props = {"progress": float(max(0.0, min(1.0, frac))), "progress-visible": True,
+                 "count": int(count), "count-visible": count > 1, "urgent": bool(paused)}
+    msg = QDBusMessage.createSignal("/de/rembrandtz4/NeoExplorer/launcher", "com.canonical.Unity.LauncherEntry", "Update")
+    msg.setArguments([f"application://{APP_ID}.desktop", props])
+    QDBusConnection.sessionBus().send(msg)
 
 
 def kwin_keep_above(title_part, on):
