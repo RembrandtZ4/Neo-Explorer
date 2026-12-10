@@ -70,7 +70,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QColo
 
 APP_NAME = "Neo Explorer"
 APP_ID = "neoexplorer"
-VERSION = "1.3.36"
+VERSION = "1.3.37"
 
 LOCALE = QLocale(QLocale.German, QLocale.Germany)
 MIME_DB = QMimeDatabase()
@@ -8302,6 +8302,12 @@ class OptionsDialog(QDialog):
                     tabs.setCurrentIndex(i)
         self.setObjectName("optionsdlg")
         neo_frame(self, win)
+        # alle Reiter müssen hineinpassen (bei größerer Schrift wurde „Über“ abgeschnitten)
+        need = self.tabs.tabBar().sizeHint().width() + self.layout().contentsMargins().left() + \
+            self.layout().contentsMargins().right() + 24
+        self.setMinimumWidth(min(need, 1600))
+        if self.width() < need:
+            self.resize(need, self.height())
 
     # Werte: was im Dialog eingestellt, aber noch nicht übernommen ist, hat Vorrang
     def get(self, key):
