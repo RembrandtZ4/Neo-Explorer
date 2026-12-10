@@ -70,7 +70,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QColo
 
 APP_NAME = "Neo Explorer"
 APP_ID = "neoexplorer"
-VERSION = "1.3.35"
+VERSION = "1.3.36"
 
 LOCALE = QLocale(QLocale.German, QLocale.Germany)
 MIME_DB = QMimeDatabase()
@@ -397,6 +397,9 @@ DEFAULTS = {
     "showGallery": True,        # „Katalog“ (alle Bilder und Videos) in der Navigation
     "galleryFolders": "",       # weitere Ordner für den Katalog, durch | getrennt
     "searchSub": True,          # Suche schließt Unterordner ein (wie Windows)
+    "searchPC": True,           # Suche unter „Dieser PC“ durchsucht alle Laufwerke
+    "searchNetwork": True,      # Netzlaufwerke (kio-fuse) mit durchsuchen
+    "searchSystem": False,      # „/“ mit durchsuchen (viele Systemdateien)
     "tabDragOut": True,         # Tab aus der Leiste ziehen → eigenes Fenster
     "copyDisplay": "own",       # Fortschritt: "own" = eigenes Fenster, "system" = KDE-Benachrichtigung (kioclient)
     "copyQueue": True,          # weitere Aufträge in die Warteschlange statt gleichzeitig
@@ -437,6 +440,9 @@ DEFAULTS = {
     "netMedia": False,          # Länge/Abmessungen/Interpret auch auf Netzlaufwerken (liest jede Datei an)
     "kioCopy": True,
     "copyOwnWindow": True,
+    "copyGraphColor": "",       # Tempo-Kurve unter „Mehr Details“ ("" = Akzentfarbe)
+    "checkColor": "",           # Kontrollkästchen: Farbe der Markierung ("" = Akzentfarbe)
+    "checkStyle": "fill",       # "fill" = gefülltes Kästchen, "check" = klassischer Haken
     "serversCollapsed": True,   # Bereich „Server“ in der Navigation beim Start eingeklappt      # Kopierfenster als eigenständiges Fenster (nicht mit dem Explorer minimiert)
     "copyOnTop": False,         # Kopierfenster immer im Vordergrund
     "taskbarProgress": True,    # Kopierfortschritt auf dem Taskleisten-Symbol            # Netzlaufwerke direkt über KIO kopieren (wie Dolphin; fällt bei Problemen automatisch zurück)
@@ -1198,6 +1204,52 @@ def style_extras(cfg, light, font):
                 tabmin=cfg["tabMinWidth"], tabmax=max(cfg["tabMinWidth"], cfg["tabMaxWidth"]), tabpad=pad,
                 tabfont=cfg["tabFont"] or font,
                 sbtop=cfg["sidebarTop"], sbleft=cfg["sidebarLeft"], sbbottom=cfg["sidebarBottom"])
+
+
+def checkbox_qss(cfg, c):
+    """Kontrollkästchen im Neo-Look: kräftiger Rahmen, angehakt = Feld in frei wählbarer Farbe
+    (statt kleinem Haken). Gilt für alle Kästchen – Optionen, Kopierfenster, Dialoge und Listen."""
+    col = QColor(cfg["checkColor"] or c.get("accent") or "#a8a8a8")
+    if not col.isValid():
+        col = QColor("#a8a8a8")
+    edge = QColor(c.get("textDim") or "#999999")
+    d = Path(QStandardPaths.writableLocation(QStandardPaths.GenericCacheLocation)) / "neoexplorer" / "check"
+    try:
+        d.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        return ""
+    hexc, hexe = col.name(), edge.name()
+    style = cfg["checkStyle"]
+    inner = (f'<rect x="4" y="4" width="10" height="10" rx="2.2" fill="{hexc}"/>' if style == "fill" else
+             f'<path d="M4.6 9.3 L7.6 12.2 L13.6 5.8" fill="none" stroke="{hexc}" stroke-width="2.1" '
+             f'stroke-linecap="round" stroke-linejoin="round"/>')
+    files = {
+        "off": f'<rect x="1" y="1" width="16" height="16" rx="4" fill="none" stroke="{hexe}" stroke-width="1.6"/>',
+        "on": f'<rect x="1" y="1" width="16" height="16" rx="4" fill="none" stroke="{hexc}" stroke-width="1.6"/>' + inner,
+        "mid": f'<rect x="1" y="1" width="16" height="16" rx="4" fill="none" stroke="{hexc}" stroke-width="1.6"/>'
+               f'<rect x="4.5" y="7.8" width="9" height="2.4" rx="1.2" fill="{hexc}"/>',
+        "offdis": f'<rect x="1" y="1" width="16" height="16" rx="4" fill="none" stroke="{hexe}" stroke-opacity="0.4" stroke-width="1.6"/>',
+        "ondis": (f'<g opacity="0.45"><rect x="1" y="1" width="16" height="16" rx="4" fill="none" stroke="{hexc}" '
+                  f'stroke-width="1.6"/>{inner}</g>'),
+    }
+    paths = {}
+    for k, body in files.items():
+        f = d / f"{k}-{style}-{hexc[1:]}-{hexe[1:]}.svg"
+        if not f.exists():
+            try:
+                f.write_text(f'<svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 18 18">{body}</svg>')
+            except OSError:
+                return ""
+        paths[k] = f.as_posix()
+    rules = []
+    for sel in ("QCheckBox::indicator", "QAbstractItemView::indicator", "QGroupBox::indicator"):
+        rules.append(f"{sel} {{ width: 18px; height: 18px; }}")
+        rules.append(f"{sel}:unchecked {{ image: url({paths['off']}); }}")
+        rules.append(f"{sel}:checked {{ image: url({paths['on']}); }}")
+        rules.append(f"{sel}:indeterminate {{ image: url({paths['mid']}); }}")
+        rules.append(f"{sel}:unchecked:disabled {{ image: url({paths['offdis']}); }}")
+        rules.append(f"{sel}:checked:disabled {{ image: url({paths['ondis']}); }}")
+    return "\n".join(rules)
 
 
 def slider_qss(cfg, c):
@@ -3116,6 +3168,43 @@ def source_read_pos(pid, src, track):
     return track.get("last", 0)
 
 
+def kiofuse_mountpoint():
+    try:
+        with open("/proc/mounts") as f:
+            for line in f:
+                parts = line.split()
+                if len(parts) > 2 and parts[2] == "fuse.kio-fuse":
+                    return parts[1].replace("\\040", " ")
+    except OSError:
+        pass
+    return None
+
+
+def kiofuse_roots(urls):
+    """Lokale kio-fuse-Pfade der Netzwerkorte, die gerade verbunden sind (nicht verbundene werden nicht
+    angefasst – sonst würde jede Suche erst alle Server anwählen)."""
+    mp = kiofuse_mountpoint()
+    if not mp:
+        return []
+    out = []
+    for url in urls:
+        u = QUrl(url)
+        if not u.scheme() or not u.host():
+            continue
+        base = os.path.join(mp, u.scheme())
+        try:
+            mounted = os.listdir(base)             # nur, was kio-fuse schon kennt (lokal, kein Netz)
+        except OSError:
+            continue
+        host = u.host()
+        hit = next((a for a in mounted if a == host or a.endswith("@" + host) or a.split(":")[0].endswith(host)), None)
+        if not hit:
+            continue
+        root = os.path.join(base, hit, u.path().strip("/"))
+        out.append(root.rstrip("/"))
+    return out
+
+
 def kio_url(path):
     """kio-fuse-Pfad → vollständige KIO-Adresse (mit Anmeldename, sauber kodiert) für kioclient."""
     m = kiofuse_match(path)
@@ -4606,7 +4695,7 @@ class CopyEngine(QThread):
 class NeoTitle(QWidget):
     """Eigene Titelleiste für kleine Fenster (Kopieren, Optionen …) – passend zum Hauptfenster."""
 
-    def __init__(self, dlg, closable=True):
+    def __init__(self, dlg, closable=True, minimizable=False):
         super().__init__(dlg)
         self.dlg = dlg
         self.setObjectName("neotitle")
@@ -4618,6 +4707,14 @@ class NeoTitle(QWidget):
         f.setBold(True)
         self.label.setFont(f)
         lay.addWidget(self.label, 1)
+        if minimizable:
+            m = QToolButton()
+            m.setObjectName("winbtn")
+            m.setText("\u2014")
+            m.setToolTip("Minimieren")
+            m.setAutoRaise(True)
+            m.clicked.connect(dlg.showMinimized)
+            lay.addWidget(m, 0, Qt.AlignTop)
         if closable:
             b = QToolButton()
             b.setObjectName("winclose")
@@ -4633,7 +4730,7 @@ class NeoTitle(QWidget):
             self.dlg.windowHandle().startSystemMove()
 
 
-def neo_frame(dlg, win, closable=True):
+def neo_frame(dlg, win, closable=True, minimizable=False):
     """Kleines Fenster im Neo-Look: eigene Titelleiste (wenn im Hauptfenster aktiv) und dieselbe
     durchscheinende Fläche mit Unschärfe wie das Hauptfenster (wenn Transparenz an ist)."""
     cfg = win.cfg
@@ -4642,7 +4739,7 @@ def neo_frame(dlg, win, closable=True):
         dlg.setWindowFlags((dlg.windowFlags() | Qt.FramelessWindowHint) & ~Qt.WindowContextHelpButtonHint)
         m = lay.contentsMargins()
         lay.setContentsMargins(m.left(), 6, max(6, m.right() - 10), m.bottom())
-        lay.insertWidget(0, NeoTitle(dlg, closable))
+        lay.insertWidget(0, NeoTitle(dlg, closable, minimizable))
     c = getattr(win, "colors", DARK)
     name = dlg.objectName() or "neodlg"
     dlg.setObjectName(name)
@@ -4867,7 +4964,7 @@ class SpeedGraph(QWidget):
         last = self.points[-1][0]
         path.lineTo(r.left() + last * r.width(), r.bottom())
         path.closeSubpath()
-        acc = QColor(self.win.colors["accent"])
+        acc = QColor(self.win.cfg["copyGraphColor"] or self.win.colors["accent"])
         fill = QColor(acc)
         fill.setAlphaF(0.28)
         p.setPen(QPen(acc, 1.2))
@@ -4968,7 +5065,7 @@ class CopyWindow(QDialog):
         engine.status.connect(self.update_status)
         engine.queue_changed.connect(self.fill_queue)
         self.setObjectName("copywin")
-        neo_frame(self, explorer)
+        neo_frame(self, explorer, minimizable=explorer.cfg["copyOwnWindow"])
         self.apply_look()
         self.fill_queue()
 
@@ -5305,7 +5402,7 @@ class Breadcrumb(QWidget):
         if os.path.isdir(text):
             self.navigate.emit(os.path.abspath(text))
         else:
-            QMessageBox.warning(self, APP_NAME, f"„{raw}“ wurde nicht gefunden.")
+            neo_warning(self, APP_NAME, f"„{raw}“ wurde nicht gefunden.")
 
     def eventFilter(self, obj, ev):
         if obj is self.edit:
@@ -6785,7 +6882,8 @@ class ResultsPage(QWidget):
             exts = IMAGE_SUFFIXES | VIDEO_SUFFIXES
             match = lambda n: n.rsplit(".", 1)[-1].lower() in exts if "." in n else False
         else:
-            self.note.setText(f"Suche nach „{text}“ in {title_for(roots[0])} und allen Unterordnern …")
+            where = (f"Dieser PC ({len(roots)} Orte)" if len(roots) > 1 else title_for(roots[0]))
+            self.note.setText(f"Suche nach „{text}“ in {where} und allen Unterordnern …")
             self.note.setVisible(True)
             match = name_matcher(text)
         filt = self.ex.search_filters if mode == "search" else {}
@@ -7762,7 +7860,8 @@ class OptionsDialog(QDialog):
                     "barBg": c0["fieldBorder"], "sliderTrack": c0["fieldBorder"], "sliderFill": c0["textDim"],
                     "sliderHandle": c0["text"], "searchFocusBg": c0["fieldFocus"], "addrFocusBg": c0["fieldFocus"],
                     "copyBarColor": c0.get("accent"), "copyFileBarColor": c0.get("accent"), "copyVerifyColor": "#6ccb5f",
-                    "copyBarBg": c0["fieldBorder"]}.get(key)
+                    "copyBarBg": c0["fieldBorder"], "copyGraphColor": c0.get("accent"),
+                    "checkColor": c0.get("accent")}.get(key)
 
         def color(key, default_label="Standard", alpha=False):
             b = ColorButton(get(key), default_label, alpha, theme_default(key))
@@ -7806,6 +7905,8 @@ class OptionsDialog(QDialog):
         bg_row = SwatchRow(BACKGROUNDS, cur_bg, pick_bg,
                            custom=lambda: get("bgColor") if get("bgColor") not in [v for v, _l, _c in BACKGROUNDS] else None)
         f.addRow("Hintergrund:", bg_row)
+        f.addRow("Kontrollkästchen:", combo("checkStyle", [("fill", "Gefülltes Feld"), ("check", "Haken")]))
+        f.addRow("", color("checkColor", "Akzentfarbe (Standard)"))
         nn = check("neonoteColors", "Farben von NeoNote übernehmen (Akzent und Hintergrund)")
         have_nn = any(neonote_colors())
         nn.setEnabled(have_nn or get("neonoteColors"))
@@ -8096,6 +8197,9 @@ class OptionsDialog(QDialog):
         reset_views.clicked.connect(self._reset_views)
         f.addRow("", reset_views)
         f.addRow("Suche:", check("searchSub", "Suche schließt Unterordner ein"))
+        f.addRow("", check("searchPC", "Unter „Dieser PC“ alle Laufwerke durchsuchen"))
+        f.addRow("", check("searchNetwork", "Netzlaufwerke mit durchsuchen (langsamer)"))
+        f.addRow("", check("searchSystem", "Unter „Dieser PC“ auch das Systemlaufwerk (/) durchsuchen"))
         f.addRow("Tabs:", check("tabDragOut", "Tab herausziehen öffnet ein eigenes Fenster"))
         f.addRow("", check("windowInProcess", "Neue Fenster im laufenden Programm öffnen (schneller)"))
         f.addRow("Menüs:", check("menuShortcuts", "Tastenkürzel in Menüs anzeigen (z. B. Neu ▸ Ordner  Strg+Umschalt+N)"))
@@ -8120,14 +8224,14 @@ class OptionsDialog(QDialog):
         f.addRow("Fenster:", check("copyOwnWindow", "Kopierfenster als eigenes Fenster (wird nicht mit Neo Explorer minimiert)"))
         f.addRow("", check("taskbarProgress", "Fortschritt auf dem Neo-Explorer-Symbol in der Taskleiste zeigen"))
         f.addRow("", check("copyOnTop", "Kopierfenster immer im Vordergrund"))
-        f.addRow("Netzwerk:", check("kioCopy", "Netzlaufwerke direkt über KDE (KIO) kopieren – so schnell wie Dolphin; "
-                                               "klappt es nicht, wird automatisch normal kopiert"))
+        f.addRow("Netzwerk:", check("kioCopy", "Netzlaufwerke direkt über KDE (KIO) kopieren – schnell wie Dolphin"))
         f.addRow("", dim("Die KDE-Systemanzeige nutzt kioclient. Prüfen, Pause und Warteschlange gibt es nur im eigenen Fenster."))
         f.addRow("Balken:", check("copyBarLikeDrive", "Wie die Speicherbalken unter „Dieser PC“ (Höhe, Farbe, Ecken)"))
         f.addRow("Gesamt – Höhe:", slider("copyBarHeight", 2, 24))
         f.addRow("Datei – Höhe:", slider("copyFileBarHeight", 2, 16))
         f.addRow("", check("copyBarRound", "Runde Enden"))
         f.addRow("Gesamt – Farbe:", color("copyBarColor", "Akzentfarbe (Standard)"))
+        f.addRow("Tempo-Kurve – Farbe:", color("copyGraphColor", "Akzentfarbe (Standard)"))
         f.addRow("Datei – Farbe:", color("copyFileBarColor", "Akzentfarbe (Standard)"))
         f.addRow("Prüfen – Farbe:", color("copyVerifyColor", "Grün (Standard)"))
         f.addRow("Hintergrund:", color("copyBarBg", "Standard", True))
@@ -8283,10 +8387,10 @@ class OptionsDialog(QDialog):
         name = self._ask_name("Neues Profil")
         if not name:
             return
-        if any(n == name for n, _f, _v in list_profiles()) and QMessageBox.question(
+        if any(n == name for n, _f, _v in list_profiles()) and neo_question(
                 self, "Neues Profil", f"Ein Profil „{name}“ gibt es schon. Überschreiben?") != QMessageBox.Yes:
             return
-        views = QMessageBox.question(self, "Neues Profil", "Sollen die Ansichten je Ordner zum Profil gehören?\n\n"
+        views = neo_question(self, "Neues Profil", "Sollen die Ansichten je Ordner zum Profil gehören?\n\n"
                                      "Nein = alle Profile teilen sich die Ordneransichten.",
                                      QMessageBox.Yes | QMessageBox.No, QMessageBox.No) == QMessageBox.Yes
         self._commit_pending()
@@ -8331,7 +8435,7 @@ class OptionsDialog(QDialog):
             if _profile_file(new) != f:
                 f.unlink()
         except (OSError, ValueError) as e:
-            QMessageBox.warning(self, "Profil umbenennen", str(e))
+            neo_warning(self, "Profil umbenennen", str(e))
             return
         if self.win.cfg["activeProfile"] == old:
             self.win.cfg["activeProfile"] = new
@@ -8339,7 +8443,7 @@ class OptionsDialog(QDialog):
 
     def _prof_delete(self):
         name = self._prof_name()
-        if not name or QMessageBox.question(self, "Profil löschen", f"Profil „{name}“ löschen?\n\n"
+        if not name or neo_question(self, "Profil löschen", f"Profil „{name}“ löschen?\n\n"
                                             "Die aktuellen Einstellungen bleiben, wie sie sind.") != QMessageBox.Yes:
             return
         try:
@@ -8368,7 +8472,7 @@ class OptionsDialog(QDialog):
         try:
             data = read_settings_file(src)
         except (OSError, ValueError) as e:
-            QMessageBox.warning(self, "Profil importieren", f"Die Datei lässt sich nicht lesen:\n{e}")
+            neo_warning(self, "Profil importieren", f"Die Datei lässt sich nicht lesen:\n{e}")
             return
         name = self._ask_name("Profil importieren", data.get("profile") or Path(src).name.split(".")[0])
         if not name:
@@ -8389,7 +8493,7 @@ class OptionsDialog(QDialog):
         try:
             write_settings_file(target, settings_snapshot(self.win.cfg, views=self.exp_views.isChecked()))
         except OSError as e:
-            QMessageBox.warning(self, "Exportieren", str(e))
+            neo_warning(self, "Exportieren", str(e))
             return
         self.win.status.setText(f"Einstellungen exportiert: {target}")
 
@@ -8401,7 +8505,7 @@ class OptionsDialog(QDialog):
         try:
             data = read_settings_file(src)
         except (OSError, ValueError) as e:
-            QMessageBox.warning(self, "Importieren", f"Die Datei lässt sich nicht lesen:\n{e}")
+            neo_warning(self, "Importieren", f"Die Datei lässt sich nicht lesen:\n{e}")
             return
         d = QDialog(self)
         d.setWindowTitle("Einstellungen importieren")
@@ -8445,13 +8549,13 @@ class OptionsDialog(QDialog):
         super().accept()
 
     def _reset_views(self):
-        if QMessageBox.question(self, "Ansichten zurücksetzen",
+        if neo_question(self, "Ansichten zurücksetzen",
                                 "Die gemerkten Ansichten aller Ordner löschen? Alle Ordner zeigen danach die Standardansicht.",
                                 QMessageBox.Yes | QMessageBox.No, QMessageBox.No) == QMessageBox.Yes:
             self.win.reset_all_folder_views()
 
     def reset(self):
-        if QMessageBox.question(self, "Standard wiederherstellen", "Alle Optionen auf die Vorgaben zurücksetzen?",
+        if neo_question(self, "Standard wiederherstellen", "Alle Optionen auf die Vorgaben zurücksetzen?",
                                 QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
             return
         self.pending.clear()
@@ -8822,7 +8926,7 @@ class ServerManager(QDialog):
 
     def _delete(self):
         srv = self.cur
-        if not srv or QMessageBox.question(self, "Server löschen", f"„{srv.get('name')}“ aus dem Server-Manager löschen?") != QMessageBox.Yes:
+        if not srv or neo_question(self, "Server löschen", f"„{srv.get('name')}“ aus dem Server-Manager löschen?") != QMessageBox.Yes:
             return
         self.items = [x for x in self.items if x["id"] != srv["id"]]
         self.pw_new.pop(srv["id"], None)
@@ -8840,12 +8944,12 @@ class ServerManager(QDialog):
         try:
             sites = filezilla_sites(f)
         except (OSError, ValueError, Exception) as e:  # noqa: BLE001
-            QMessageBox.warning(self, "Import", f"Die Datei ließ sich nicht lesen:\n{e}")
+            neo_warning(self, "Import", f"Die Datei ließ sich nicht lesen:\n{e}")
             return
         have = {(x.get("proto"), x.get("host"), x.get("user"), x.get("port")) for x in self.items}
         new = [(srv, pw) for srv, pw in sites if (srv["proto"], srv["host"], srv["user"], srv["port"]) not in have]
         if not new:
-            QMessageBox.information(self, "Import", "Alle Server aus FileZilla sind schon vorhanden.")
+            neo_information(self, "Import", "Alle Server aus FileZilla sind schon vorhanden.")
             return
         pw_count = 0
         for srv, pw in new:
@@ -8859,7 +8963,7 @@ class ServerManager(QDialog):
             msg += f"\n{pw_count} Passwörter liegen jetzt in KWallet."
         if any(s["proto"] == "ftps" for s, _p in new):
             msg += "\n\nHinweis: FTPS klappt nur, wenn KDE es unterstützt – sonst Protokoll auf SFTP oder FTP stellen."
-        QMessageBox.information(self, "Import", msg)
+        neo_information(self, "Import", msg)
 
     def _connect(self, new_tab=False):
         srv = self.cur
@@ -8987,7 +9091,12 @@ def snapshot_versions(path):
 
 class PropertiesDialog(QDialog):
     def __init__(self, win, paths):
-        super().__init__(win)
+        # eigenes Fenster (nicht modal): Explorer bleibt bedienbar, mehrere gleichzeitig möglich
+        super().__init__(None)
+        self.setWindowFlag(Qt.Window, True)
+        self.setAttribute(Qt.WA_DeleteOnClose, True)
+        self.setWindowIcon(win.windowIcon())
+        win.destroyed.connect(self.close)
         self.win, self.paths = win, paths
         one = len(paths) == 1
         p = paths[0]
@@ -9015,7 +9124,7 @@ class PropertiesDialog(QDialog):
             more.setToolTip("Den KDE-Eigenschaften-Dialog öffnen (mehr Einstellungen)")
             more.clicked.connect(lambda: (win._kde_properties(paths), self.reject()))
             bb.addButton(more, QDialogButtonBox.ResetRole)
-        neo_frame(self, win)
+        neo_frame(self, win, minimizable=True)
 
     def done(self, r):
         job = getattr(self, "size_job", None)
@@ -9267,7 +9376,7 @@ class PropertiesDialog(QDialog):
             return
         cand = it.data(0, Qt.UserRole)
         target = os.path.dirname(self.paths[0])
-        if QMessageBox.question(self, "Wiederherstellen", f"Den Stand vom {it.text(0)} nach „{target}“ zurückkopieren?\n\n"
+        if neo_question(self, "Wiederherstellen", f"Den Stand vom {it.text(0)} nach „{target}“ zurückkopieren?\n\n"
                                 "Gibt es die Datei dort noch, kannst du ersetzen oder beide behalten.") != QMessageBox.Yes:
             return
         self.win.transfer([cand], target, False)
@@ -9304,14 +9413,14 @@ class PropertiesDialog(QDialog):
             if new and new != os.path.basename(p) and "/" not in new:
                 dst = os.path.join(os.path.dirname(p), new)
                 if os.path.lexists(dst):
-                    QMessageBox.warning(self, "Umbenennen", f"„{new}“ gibt es dort schon.")
+                    neo_warning(self, "Umbenennen", f"„{new}“ gibt es dort schon.")
                     return
                 os.rename(p, dst)
                 self.win.push_undo(("rename", [(p, dst)]))
                 self.paths = [dst]
                 self.name_edit.setText(new)
         except OSError as e:
-            QMessageBox.warning(self, "Eigenschaften", plain_error(e))
+            neo_warning(self, "Eigenschaften", plain_error(e))
 
 
 def has_kio_admin():
@@ -9724,11 +9833,11 @@ class AboutPage(QWidget):
         target, ref = info.get("target"), info.get("ref")
         if not target or not ref:
             return
-        if version_tuple(target) < version_tuple(VERSION) and QMessageBox.question(
+        if version_tuple(target) < version_tuple(VERSION) and neo_question(
                 self, "Ältere Version", f"Wirklich von {VERSION} auf das ältere Release {target} zurückgehen?") != QMessageBox.Yes:
             return
         if not (shutil.which("git") and shutil.which("makepkg") and shutil.which("pkexec")):
-            QMessageBox.warning(self, "Aktualisieren", "Dafür werden git, makepkg (base-devel) und pkexec gebraucht.\n\n"
+            neo_warning(self, "Aktualisieren", "Dafür werden git, makepkg (base-devel) und pkexec gebraucht.\n\n"
                                 "Von Hand: cd ~/Neo-Explorer && git pull && ./install.sh --standard")
             return
         self.install_btn.setEnabled(False)
@@ -9787,6 +9896,130 @@ def restart_app():
     subprocess.Popen(["sh", "-c", f"sleep 1; exec {shlex.quote(exe)} --neu"], start_new_session=True,
                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     quit_all()
+
+
+# ── Nachfragen und Meldungen im Neo-Look (statt der grauen Standard-Fenster) ──
+
+_BTN_TEXT = {QMessageBox.Yes: "Ja", QMessageBox.No: "Nein", QMessageBox.Ok: "OK", QMessageBox.Cancel: "Abbrechen",
+             QMessageBox.Save: "Speichern", QMessageBox.Discard: "Verwerfen", QMessageBox.Retry: "Wiederholen",
+             QMessageBox.Ignore: "Ignorieren", QMessageBox.Abort: "Abbrechen", QMessageBox.Close: "Schließen",
+             QMessageBox.YesToAll: "Ja, alle", QMessageBox.NoToAll: "Nein, keine"}
+_ICONS = {"question": ("dialog-question", "help-about"), "warning": ("dialog-warning",),
+          "information": ("dialog-information",), "critical": ("dialog-error",)}
+
+
+def _explorer_of(w):
+    while w is not None:
+        if isinstance(w, Explorer):
+            return w
+        ex = getattr(w, "win", None) or getattr(w, "ex", None)
+        if isinstance(ex, Explorer):
+            return ex
+        w = w.parentWidget() if isinstance(w, QWidget) else None
+    wins = explorers()
+    return wins[0] if wins else None
+
+
+class NeoMessage(QDialog):
+    """Nachfrage/Meldung mit Neo-Titelleiste, Glasfläche und Neo-Knöpfen."""
+
+    def __init__(self, parent, kind, title, text, buttons, default=None, icon=None, check=None):
+        super().__init__(parent)
+        self.setWindowTitle(title or APP_NAME)
+        self.choice = None
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(18, 14, 18, 14)
+        lay.setSpacing(12)
+        row = QHBoxLayout()
+        row.setSpacing(14)
+        ic = QLabel()
+        names = (icon,) if icon else _ICONS.get(kind, ("dialog-information",))
+        ic.setPixmap(theme_icon(*names).pixmap(40, 40))
+        row.addWidget(ic, 0, Qt.AlignTop)
+        lab = QLabel(text)
+        lab.setWordWrap(True)
+        lab.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        lab.setMinimumWidth(320)
+        lab.setMaximumWidth(560)
+        row.addWidget(lab, 1)
+        lay.addLayout(row)
+        self.check = None
+        if check:
+            self.check = QCheckBox(check)
+            lay.addWidget(self.check)
+        btns = QHBoxLayout()
+        btns.addStretch(1)
+        first = None
+        for value, label in buttons:
+            b = QPushButton(label)
+            b.setObjectName("copybtn")
+            b.setMinimumWidth(96)
+            b.clicked.connect(lambda _=False, v=value: self._pick(v))
+            btns.addWidget(b)
+            if value == default or (default is None and first is None):
+                first = b
+        if first is not None:
+            first.setDefault(True)
+            first.setFocus()
+        lay.addLayout(btns)
+        ex = _explorer_of(parent)
+        if ex is not None:
+            neo_frame(self, ex)
+            c = ex.colors
+            self.setStyleSheet(self.styleSheet() +
+                               f"QPushButton#copybtn {{ background: {c['hover']}; color: {c['text']}; border: 1px solid "
+                               f"{c['buttonBorder']}; border-radius: 6px; padding: 6px 14px; }}"
+                               f"QPushButton#copybtn:hover {{ background: {c['buttonHover']}; }}"
+                               f"QPushButton#copybtn:default {{ border: 1px solid {c['accent']}; }}")
+
+    def _pick(self, v):
+        self.choice = v
+        self.accept()
+
+
+def _neo_box(kind, parent, title, text, buttons=None, default=None, icon=None, yes_text=None):
+    std = buttons if buttons is not None else (QMessageBox.Yes | QMessageBox.No if kind == "question" else QMessageBox.Ok)
+    order = [QMessageBox.Yes, QMessageBox.YesToAll, QMessageBox.Ok, QMessageBox.Save, QMessageBox.Retry,
+             QMessageBox.Ignore, QMessageBox.Discard, QMessageBox.No, QMessageBox.NoToAll, QMessageBox.Abort,
+             QMessageBox.Close, QMessageBox.Cancel]
+    flags = std.value if hasattr(std, "value") else int(std)
+    def label(b):
+        if yes_text and b == QMessageBox.Yes:
+            return yes_text
+        if yes_text and b == QMessageBox.No:
+            return "Abbrechen"
+        return _BTN_TEXT.get(b, "OK")
+    items = [(b, label(b)) for b in order if flags & (b.value if hasattr(b, "value") else int(b))]
+    if not items:
+        items = [(QMessageBox.Ok, "OK")]
+    if _explorer_of(parent) is None:               # ohne Hauptfenster: Standard-Fenster
+        fn = {"question": QMessageBox.question, "warning": QMessageBox.warning,
+              "information": QMessageBox.information, "critical": QMessageBox.critical}[kind]
+        return fn(parent, title, text, std, default or QMessageBox.NoButton)
+    d = NeoMessage(parent, kind, title, text, items, default, icon)
+    d.exec()
+    if d.choice is None:                           # Fenster geschlossen = Nein/Abbrechen
+        for b in (QMessageBox.No, QMessageBox.Cancel, QMessageBox.Close):
+            if any(v == b for v, _l in items):
+                return b
+        return items[-1][0]
+    return d.choice
+
+
+def neo_question(parent, title, text, buttons=None, default=None, **kw):
+    return _neo_box("question", parent, title, text, buttons, default, **kw)
+
+
+def neo_warning(parent, title, text, buttons=None, default=None, **kw):
+    return _neo_box("warning", parent, title, text, buttons, default, **kw)
+
+
+def neo_information(parent, title, text, buttons=None, default=None, **kw):
+    return _neo_box("information", parent, title, text, buttons, default, **kw)
+
+
+def neo_critical(parent, title, text, buttons=None, default=None, **kw):
+    return _neo_box("critical", parent, title, text, buttons, default, **kw)
 
 
 class NetDialog(QDialog):
@@ -11336,7 +11569,7 @@ class Explorer(QMainWindow):
         app = QApplication.instance()
         app.setPalette(make_palette(c, light))
         c["selDim"], c["selDimEdge"] = sel_dim(c["sel"]), "rgba(128,128,128,0.45)"
-        app.setStyleSheet(STYLE % c + slider_qss(cfg, c))
+        app.setStyleSheet(STYLE % c + slider_qss(cfg, c) + checkbox_qss(cfg, c))
 
         # Option: dunkler Rahmen, aber helle Listen links und rechts
         lists_light = self.lists_light = cfg["listsLight"] and not light
@@ -11358,7 +11591,7 @@ class Explorer(QMainWindow):
         self.pane_colors = lc
         for w in (self.sidebar, self.details, self.icons, self.drives, self.preview):
             if lists_light:
-                w.setStyleSheet(STYLE % lc)
+                w.setStyleSheet(STYLE % lc + checkbox_qss(cfg, lc))
                 w.setPalette(make_palette(lc, True))
             else:
                 w.setStyleSheet("")
@@ -11641,10 +11874,10 @@ class Explorer(QMainWindow):
         if path == THIS_PC or path in VIRTUAL:
             pass
         elif not os.path.isdir(path):
-            QMessageBox.warning(self, APP_NAME, f"Der Ordner „{path}“ ist nicht erreichbar.")
+            neo_warning(self, APP_NAME, f"Der Ordner „{path}“ ist nicht erreichbar.")
             return
         elif not os.access(path, os.R_OK | os.X_OK):
-            QMessageBox.warning(self, APP_NAME, f"Keine Berechtigung, „{path}“ zu öffnen.")
+            neo_warning(self, APP_NAME, f"Keine Berechtigung, „{path}“ zu öffnen.")
             return
         st = self.state()
         if add and path != st["path"]:
@@ -11932,14 +12165,20 @@ class Explorer(QMainWindow):
 
     def on_search(self, text):
         if self.current == THIS_PC:
-            self.drives.fill(text)
+            self.drives.fill(text)                 # Kacheln sofort filtern …
+            if self.cfg["searchSub"] and self.cfg["searchPC"]:
+                if text.strip():
+                    self.search_timer.start()      # … und kurz danach alle Laufwerke durchsuchen
+                else:
+                    self.search_timer.stop()
+                    self._end_deep_search()
             self.update_status()
             return
         if self.current in VIRTUAL:
             self.results.filter.set_query(text)
             self.update_status()
             return
-        if self.cfg["searchSub"] and not is_network(self.current):
+        if self.cfg["searchSub"] and (self.cfg["searchNetwork"] or not is_network(self.current)):
             if text.strip():
                 self.proxy.set_pattern(text)       # sofort im Ordner filtern, gleich danach tiefer suchen
                 self.search_timer.start()
@@ -11952,13 +12191,48 @@ class Explorer(QMainWindow):
         self.proxy.set_pattern(text)
         self.update_status()
 
+    def search_roots(self):
+        """Dieser PC: persönlicher Ordner + alle eingehängten Laufwerke (je nur einmal), Netzlaufwerke zuletzt."""
+        local, net = [HOME], []
+        for d in drive_list():
+            root = d.get("root") or ""
+            if not root or not os.path.isdir(root):
+                continue
+            if root == "/":
+                if self.cfg["searchSystem"]:
+                    local.append("/")
+                continue
+            (net if d.get("net") else local).append(root)
+        if self.cfg["searchNetwork"]:
+            urls = [u for _n, u in self.network_places()] + [server_url(x) for x in self.servers() if x.get("host")]
+            try:
+                urls += [u for _n, u in kde_network_places()]
+            except Exception:  # noqa: BLE001
+                pass
+            net += kiofuse_roots(urls)
+        out = []
+        for r in local + net:
+            r = r.rstrip("/") or "/"
+            if r in out:
+                continue
+            if r != "/" and any(r.startswith(o.rstrip("/") + "/") for o in out if o != "/"):
+                continue                           # liegt schon in einer anderen Wurzel
+            out.append(r)
+        return out
+
     def _start_deep_search(self):
         text = self.search.text().strip()
-        if not text or not os.path.isdir(self.current):
+        if not text:
+            return
+        if self.current == THIS_PC:
+            roots = self.search_roots()
+        elif os.path.isdir(self.current):
+            roots = [self.current]
+        else:
             return
         if self.search_origin is None:
             self.search_origin = self.views.currentWidget()
-        self.results.start("search", [self.current], text)
+        self.results.start("search", roots, text)
         self.views.setCurrentWidget(self.results)
         self.apply_folder_view("search:")
         self._update_zoom_visibility()
@@ -11988,8 +12262,8 @@ class Explorer(QMainWindow):
 
     def run_saved_search(self, entry):
         root = entry.get("root") or HOME
-        if not os.path.isdir(root):
-            QMessageBox.warning(self, APP_NAME, f"Der Ordner „{root}“ ist nicht (mehr) vorhanden.")
+        if root != THIS_PC and not os.path.isdir(root):
+            neo_warning(self, APP_NAME, f"Der Ordner „{root}“ ist nicht (mehr) vorhanden.")
             return
         if self.current != root:
             self.navigate(root)
@@ -12138,13 +12412,13 @@ class Explorer(QMainWindow):
             self.update_status()
             return
         self.update_status()
-        QMessageBox.warning(self, APP_NAME, f"Verbindung zu „{hide_password(url)}“ fehlgeschlagen.\n\n"
+        neo_warning(self, APP_NAME, f"Verbindung zu „{hide_password(url)}“ fehlgeschlagen.\n\n"
                                             f"{hide_password((error or '').replace(url_with_login(url, *login[:2]) if login else url, url))}")
 
     # ── Laufwerke einhängen / auswerfen (udisksctl, ohne Root – ggf. fragt Polkit) ──
     def _udisks(self, args, done, busy):
         if not shutil.which("udisksctl"):
-            QMessageBox.warning(self, APP_NAME, "udisksctl wurde nicht gefunden (Paket udisks2).")
+            neo_warning(self, APP_NAME, "udisksctl wurde nicht gefunden (Paket udisks2).")
             return
         self.status.setText(busy)
         QApplication.setOverrideCursor(Qt.BusyCursor)
@@ -12167,7 +12441,7 @@ class Explorer(QMainWindow):
                 path = device_mountpoint(dev)
             if rc != 0 and not path:
                 self.update_status()
-                QMessageBox.warning(self, APP_NAME, f"„{dev}“ ließ sich nicht einhängen.\n\n{(err or out).strip()}")
+                neo_warning(self, APP_NAME, f"„{dev}“ ließ sich nicht einhängen.\n\n{(err or out).strip()}")
                 return
             self.status.setText(f"Eingehängt: {path or dev}")
             self.refresh_drives()
@@ -12183,7 +12457,7 @@ class Explorer(QMainWindow):
         def unmounted(rc, out, err):
             if rc != 0:
                 self.update_status()
-                QMessageBox.warning(self, APP_NAME, f"Auswerfen nicht möglich – wird das Laufwerk noch benutzt?\n\n"
+                neo_warning(self, APP_NAME, f"Auswerfen nicht möglich – wird das Laufwerk noch benutzt?\n\n"
                                                     f"{(err or out).strip()}")
                 return
             if dev.startswith("/dev/loop"):
@@ -12206,7 +12480,7 @@ class Explorer(QMainWindow):
             m = re.search(r"(/dev/loop\d+)", out or "")
             if rc != 0 or not m:
                 self.update_status()
-                QMessageBox.warning(self, APP_NAME, f"Abbild konnte nicht bereitgestellt werden.\n\n{(err or out).strip()}")
+                neo_warning(self, APP_NAME, f"Abbild konnte nicht bereitgestellt werden.\n\n{(err or out).strip()}")
                 return
             loop = m.group(1)
             # udisks hängt manche Abbilder selbst ein – kurz warten, dann einhängen (oder vorhandenen Ort nehmen)
@@ -12294,7 +12568,7 @@ class Explorer(QMainWindow):
             return
         name, url = dlg.values()
         if "://" not in url:
-            QMessageBox.warning(self, APP_NAME, "Bitte eine Adresse wie smb://server/freigabe eingeben.")
+            neo_warning(self, APP_NAME, "Bitte eine Adresse wie smb://server/freigabe eingeben.")
             return
         self.cfg["networkPlaces"] = self.cfg.list("networkPlaces") + [f"{name}\t{url}"]
         self.fill_sidebar()
@@ -12896,8 +13170,7 @@ class Explorer(QMainWindow):
         if not paths:
             return
         if self.cfg["ownProperties"] and all(os.path.lexists(p) for p in paths) and not any(p in VIRTUAL for p in paths):
-            PropertiesDialog(self, paths).exec()
-            self.update_status()
+            self._open_props(paths)
             return
         self._kde_properties(paths)
 
@@ -12905,7 +13178,7 @@ class Explorer(QMainWindow):
         if not run_detached(kio("openProperties", *[QUrl.fromLocalFile(p).toString() for p in paths])):
             p = paths[0]
             st = os.stat(p)
-            QMessageBox.information(self, "Eigenschaften",
+            neo_information(self, "Eigenschaften",
                                     f"{p}\n\nGröße: {human_size(st.st_size)}\nGeändert: "
                                     f"{LOCALE.toString(QFileInfo(p).lastModified(), 'dd.MM.yyyy HH:mm')}")
 
@@ -12978,7 +13251,7 @@ class Explorer(QMainWindow):
         kind = drop_kind(mime)
         if kind == "ark":
             if not ark_extract_to(mime, target):
-                QMessageBox.warning(self, APP_NAME, "Ark konnte nicht erreicht werden.")
+                neo_warning(self, APP_NAME, "Ark konnte nicht erreicht werden.")
                 return False
             self.status.setText("Ark entpackt …")
             QTimer.singleShot(1500, self.refresh_tree)
@@ -13002,7 +13275,7 @@ class Explorer(QMainWindow):
                     Path(path).write_text(text)
                     self.push_undo(("new", [path]))
                 except OSError as e:
-                    QMessageBox.warning(self, APP_NAME, str(e))
+                    neo_warning(self, APP_NAME, str(e))
             QTimer.singleShot(0, write)
             return True
         remote = [u for u in mime.urls() if not u.isLocalFile() and not u.isEmpty()]
@@ -13025,7 +13298,7 @@ class Explorer(QMainWindow):
                     os.symlink(src, link)
                     made.append(link)
                 except OSError as e:
-                    QMessageBox.warning(self, APP_NAME, f"Verknüpfung konnte nicht erstellt werden:\n{e}")
+                    neo_warning(self, APP_NAME, f"Verknüpfung konnte nicht erstellt werden:\n{e}")
             if made:
                 self.push_undo(("new", made))
             return True
@@ -13044,7 +13317,7 @@ class Explorer(QMainWindow):
 
     def transfer(self, sources, target, move):
         if self.engine.busy() and not self.cfg["copyQueue"] and self.cfg["copyDisplay"] != "system":
-            QMessageBox.information(self, APP_NAME, "Es läuft bereits ein Kopiervorgang.")
+            neo_information(self, APP_NAME, "Es läuft bereits ein Kopiervorgang.")
             return False
         jobs, decision = [], None
         for src in sources:
@@ -13056,7 +13329,7 @@ class Explorer(QMainWindow):
                 p = Path(name)
                 dst = unique_path(target, f"{p.stem} - Kopie{p.suffix}" if p.suffix else f"{name} - Kopie")
             elif os.path.isdir(src) and os.path.abspath(target).startswith(os.path.abspath(src) + os.sep):
-                QMessageBox.warning(self, APP_NAME, f"„{name}“ kann nicht in einen eigenen Unterordner kopiert werden.")
+                neo_warning(self, APP_NAME, f"„{name}“ kann nicht in einen eigenen Unterordner kopiert werden.")
                 continue
             elif os.path.lexists(dst):
                 choice = decision or self.ask_conflict(name)
@@ -13075,22 +13348,15 @@ class Explorer(QMainWindow):
         return True
 
     def ask_conflict(self, name):
-        box = QMessageBox(self)
-        box.setWindowTitle("Element ersetzen oder überspringen")
-        box.setIcon(QMessageBox.Question)
-        box.setText(f"Am Ziel ist bereits ein Element mit dem Namen „{name}“ vorhanden.")
-        replace = box.addButton("Ersetzen", QMessageBox.AcceptRole)
-        keep = box.addButton("Beide behalten", QMessageBox.AcceptRole)
-        skip = box.addButton("Überspringen", QMessageBox.RejectRole)
-        box.addButton("Abbrechen", QMessageBox.DestructiveRole)
-        apply_all = QCheckBox("Für alle weiteren Konflikte übernehmen")
-        box.setCheckBox(apply_all)
-        box.setDefaultButton(keep)
-        box.exec()
-        choice = {replace: "replace", keep: "keep", skip: "skip"}.get(box.clickedButton())
+        d = NeoMessage(self, "question", "Element ersetzen oder überspringen",
+                       f"Am Ziel ist bereits ein Element mit dem Namen „{name}“ vorhanden.",
+                       [("replace", "Ersetzen"), ("keep", "Beide behalten"), ("skip", "Überspringen"), (None, "Abbrechen")],
+                       default="keep", icon="dialog-question", check="Für alle weiteren Konflikte übernehmen")
+        d.exec()
+        choice = d.choice
         if choice is None:
             return None
-        return (choice,) if apply_all.isChecked() else choice
+        return (choice,) if d.check.isChecked() else choice
 
     @property
     def copy_window(self):
@@ -13208,7 +13474,7 @@ class Explorer(QMainWindow):
         try:
             os.mkdir(path)
         except OSError as e:
-            QMessageBox.warning(self, APP_NAME, f"Ordner konnte nicht erstellt werden:\n{e}")
+            neo_warning(self, APP_NAME, f"Ordner konnte nicht erstellt werden:\n{e}")
             return
         self.push_undo(("new", [path]))
         self._edit_new(path)
@@ -13220,7 +13486,7 @@ class Explorer(QMainWindow):
         try:
             open(path, "x").close()
         except OSError as e:
-            QMessageBox.warning(self, APP_NAME, f"Datei konnte nicht erstellt werden:\n{e}")
+            neo_warning(self, APP_NAME, f"Datei konnte nicht erstellt werden:\n{e}")
             return
         self.push_undo(("new", [path]))
         self._edit_new(path)
@@ -13238,7 +13504,7 @@ class Explorer(QMainWindow):
             else:
                 shutil.copy2(tpl, path)
         except OSError as e:
-            QMessageBox.warning(self, APP_NAME, f"Element konnte nicht erstellt werden:\n{e}")
+            neo_warning(self, APP_NAME, f"Element konnte nicht erstellt werden:\n{e}")
             return
         self.push_undo(("new", [path]))
         self._edit_new(path)
@@ -13487,7 +13753,7 @@ class Explorer(QMainWindow):
                 os.symlink(p, link)
                 made.append(link)
             except OSError as e:
-                QMessageBox.warning(self, APP_NAME, f"Verknüpfung konnte nicht erstellt werden:\n{e}")
+                neo_warning(self, APP_NAME, f"Verknüpfung konnte nicht erstellt werden:\n{e}")
         if made:
             self.push_undo(("new", made))
             self.reveal_file(made[0])
@@ -13505,7 +13771,7 @@ class Explorer(QMainWindow):
         try:
             os.symlink(target, link)
         except OSError as e:
-            QMessageBox.warning(self, APP_NAME, f"Verknüpfung konnte nicht erstellt werden:\n{e}")
+            neo_warning(self, APP_NAME, f"Verknüpfung konnte nicht erstellt werden:\n{e}")
             return
         self.push_undo(("new", [link]))
         self.reveal_file(link)
@@ -13525,7 +13791,7 @@ class Explorer(QMainWindow):
             self._tasks.remove(task)
             self.refresh_tree()
             if err:
-                QMessageBox.warning(self, APP_NAME, f"{title} fehlgeschlagen:\n\n{err}")
+                neo_warning(self, APP_NAME, f"{title} fehlgeschlagen:\n\n{err}")
             elif reveal:
                 self.push_undo(("new", [reveal]))
                 QTimer.singleShot(150, lambda: self.reveal_file(reveal))
@@ -13559,17 +13825,27 @@ class Explorer(QMainWindow):
             menu.addAction(theme_icon("non-starred-symbolic", "starred", "bookmark-new"), "Zu Favoriten hinzufügen",
                            lambda: self.set_favorite(sel, True))
 
+    def _open_props(self, paths, last_tab=False):
+        d = PropertiesDialog(self, paths)
+        if last_tab:
+            tabs = d.findChild(QTabWidget)
+            if tabs is not None:
+                tabs.setCurrentIndex(tabs.count() - 1)
+        d.finished.connect(lambda *_: self.update_status())
+        self._prop_wins = [x for x in getattr(self, "_prop_wins", []) if not _deleted(x)] + [d]   # sonst räumt Python es weg
+        d.destroyed.connect(lambda *_: setattr(self, "_prop_wins", [x for x in self._prop_wins if x is not d]))
+        d.show()
+        d.raise_()
+        d.activateWindow()
+        return d
+
     def show_versions(self, path):
-        d = PropertiesDialog(self, [path])
-        tabs = d.findChild(QTabWidget)
-        if tabs is not None:
-            tabs.setCurrentIndex(tabs.count() - 1)
-        d.exec()
+        self._open_props([path], last_tab=True)
 
     def open_as_admin(self, path):
         """Ordner/Datei mit Administratorrechten – über KDEs kio-admin (Polkit fragt nach dem Passwort)."""
         if not has_kio_admin():
-            QMessageBox.information(self, "Als Administrator öffnen",
+            neo_information(self, "Als Administrator öffnen",
                                     "Dafür wird das KDE-Paket kio-admin benötigt:\n\nsudo pacman -S kio-admin\n\n"
                                     "Danach Neo Explorer einmal beenden (Mehr ▸ Neo Explorer beenden).")
             return
@@ -13579,7 +13855,7 @@ class Explorer(QMainWindow):
         if os.path.isdir(path):
             self.connect_network(url, new_tab=True)
         elif not run_detached(kio("exec", url)):
-            QMessageBox.warning(self, APP_NAME, "kioclient wurde nicht gefunden.")
+            neo_warning(self, APP_NAME, "kioclient wurde nicht gefunden.")
 
     def set_favorite(self, paths, on):
         favs = [p for p in self.cfg.list("favorites") if p not in paths]
@@ -13640,12 +13916,12 @@ class Explorer(QMainWindow):
         self.thumbs.clear()
         self.proxy.invalidate()
         if errors:
-            QMessageBox.warning(self, APP_NAME, "\n".join(errors))
+            neo_warning(self, APP_NAME, "\n".join(errors))
 
     def set_wallpaper(self, path):
         tool = shutil.which("plasma-apply-wallpaperimage")
         if not tool or not run_detached([tool, path]):
-            QMessageBox.warning(self, APP_NAME, "plasma-apply-wallpaperimage wurde nicht gefunden.")
+            neo_warning(self, APP_NAME, "plasma-apply-wallpaperimage wurde nicht gefunden.")
 
     def image_menu(self, menu, sel):
         imgs = [p for p in sel if Path(p).suffix[1:].lower() in IMAGE_SUFFIXES]
@@ -13685,12 +13961,12 @@ class Explorer(QMainWindow):
             return
         new = os.path.join(os.path.dirname(path.rstrip("/")), name)
         if os.path.lexists(new):
-            QMessageBox.warning(self, APP_NAME, f"„{name}“ gibt es hier schon.")
+            neo_warning(self, APP_NAME, f"„{name}“ gibt es hier schon.")
             return
         try:
             os.rename(path, new)
         except OSError as e:
-            QMessageBox.warning(self, APP_NAME, f"Umbenennen nicht möglich:\n\n{e}")
+            neo_warning(self, APP_NAME, f"Umbenennen nicht möglich:\n\n{e}")
             return
         self.push_undo(("rename", [(path, new)]))
         if self.current == path or self.current.startswith(path.rstrip("/") + "/"):
@@ -13720,7 +13996,7 @@ class Explorer(QMainWindow):
         if done:
             self.push_undo(("rename", done))
         if errors:
-            QMessageBox.warning(self, APP_NAME, "\n".join(errors))
+            neo_warning(self, APP_NAME, "\n".join(errors))
 
     # ── Rückgängig (Strg+Z) ──
     UNDO_WORDS = {"move": "Verschieben", "copy": "Kopieren", "rename": "Umbenennen", "new": "Erstellen",
@@ -13821,7 +14097,7 @@ class Explorer(QMainWindow):
         self.update_actions()
         self.update_status()
         if errors:
-            QMessageBox.warning(self, APP_NAME, ("Wiederholen" if redo else "Rückgängig") +
+            neo_warning(self, APP_NAME, ("Wiederholen" if redo else "Rückgängig") +
                                 " nicht vollständig möglich:\n\n" + "\n".join(errors[:15]))
 
     def undo(self):
@@ -13848,7 +14124,7 @@ class Explorer(QMainWindow):
             return self.delete_permanently(paths, network=True)
         if self.cfg["confirmTrash"] and confirm:
             what = f"„{os.path.basename(paths[0])}“" if len(paths) == 1 else f"diese {len(paths)} Elemente"
-            if QMessageBox.question(self, "In den Papierkorb", f"Möchten Sie {what} in den Papierkorb verschieben?",
+            if neo_question(self, "In den Papierkorb", f"Möchten Sie {what} in den Papierkorb verschieben?",
                                     QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes) != QMessageBox.Yes:
                 return
         paths = [os.path.abspath(p) for p in paths]
@@ -13861,7 +14137,7 @@ class Explorer(QMainWindow):
             if ok and rec:
                 self.push_undo(("trash", ok))
             if err:
-                QMessageBox.warning(self, APP_NAME, f"In den Papierkorb verschieben fehlgeschlagen:\n{err}")
+                neo_warning(self, APP_NAME, f"In den Papierkorb verschieben fehlgeschlagen:\n{err}")
             if self.views.currentWidget() is self.results:
                 self.results.prune()
             self.update_status()
@@ -13870,7 +14146,7 @@ class Explorer(QMainWindow):
         job.start()
 
     def clear_recent(self):
-        if QMessageBox.question(self, "Zuletzt verwendet", "Liste der zuletzt verwendeten Dateien leeren?\n\n"
+        if neo_question(self, "Zuletzt verwendet", "Liste der zuletzt verwendeten Dateien leeren?\n\n"
                                 "Die Dateien selbst bleiben erhalten.",
                                 QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
             return
@@ -13907,9 +14183,10 @@ class Explorer(QMainWindow):
             return
         what = f"„{os.path.basename(paths[0])}“" if len(paths) == 1 else f"diese {len(paths)} Elemente"
         extra = "\n\nAuf Netzlaufwerken gibt es keinen Papierkorb." if network else ""
-        if QMessageBox.question(self, "Endgültig löschen",
-                                f"Möchten Sie {what} wirklich endgültig löschen?{extra}\n\nDas lässt sich nicht rückgängig machen.",
-                                QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+        if neo_question(self, "Endgültig löschen",
+                        f"Möchten Sie {what} wirklich endgültig löschen?{extra}\n\nDas lässt sich nicht rückgängig machen.",
+                        QMessageBox.Yes | QMessageBox.No, QMessageBox.No, icon="edit-delete",
+                        yes_text="Endgültig löschen") != QMessageBox.Yes:
             return
         errors = []
         for p in paths:
@@ -13924,13 +14201,14 @@ class Explorer(QMainWindow):
             except OSError as e:
                 errors.append(f"{os.path.basename(p)}: {e}")
         if errors:
-            QMessageBox.warning(self, APP_NAME, "\n".join(errors))
+            neo_warning(self, APP_NAME, "\n".join(errors))
         self.update_status()
         self.update_trash_icon()
 
     def empty_trash(self):
-        if QMessageBox.question(self, "Papierkorb leeren", "Alle Elemente im Papierkorb endgültig löschen?",
-                                QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+        if neo_question(self, "Papierkorb leeren", "Alle Elemente im Papierkorb endgültig löschen?\n\n"
+                        "Das lässt sich nicht rückgängig machen.", QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
+                        icon="trash-empty", yes_text="Papierkorb leeren") != QMessageBox.Yes:
             return
         self.status.setText("Papierkorb wird geleert …")
         job = TrashJob([], mode="empty", parent=self)
@@ -13938,7 +14216,7 @@ class Explorer(QMainWindow):
 
         def finished(_ok, err):
             if err:
-                QMessageBox.warning(self, APP_NAME, "Einige Elemente konnten nicht gelöscht werden:\n" + err)
+                neo_warning(self, APP_NAME, "Einige Elemente konnten nicht gelöscht werden:\n" + err)
             self.update_trash_icon()
             self.update_status()
         job.done.connect(finished)
@@ -13957,7 +14235,7 @@ class Explorer(QMainWindow):
             except OSError as ex:
                 errors.append(f"{e['name']}: {ex}")
         if errors:
-            QMessageBox.warning(self, APP_NAME, "Wiederherstellen fehlgeschlagen:\n" + "\n".join(errors[:20]))
+            neo_warning(self, APP_NAME, "Wiederherstellen fehlgeschlagen:\n" + "\n".join(errors[:20]))
         self.update_trash_icon()
 
     # ── Schnellzugriff ──
@@ -14329,7 +14607,7 @@ class Explorer(QMainWindow):
                 elif os.path.exists(f):
                     os.remove(f)
             except OSError as e:
-                QMessageBox.warning(self, APP_NAME, f"Ausblenden nicht möglich:\n\n{e}")
+                neo_warning(self, APP_NAME, f"Ausblenden nicht möglich:\n\n{e}")
                 return
         self.proxy._hidden_cache.clear()
         refilter(self.proxy)
@@ -14370,7 +14648,7 @@ class Explorer(QMainWindow):
                     os.removexattr(p, "user.xdg.tags")
             except OSError as e:
                 if tags:
-                    QMessageBox.warning(self, APP_NAME, f"Schlagwörter nicht möglich:\n\n{e}")
+                    neo_warning(self, APP_NAME, f"Schlagwörter nicht möglich:\n\n{e}")
                     return
         self.update_preview()
 
@@ -14638,7 +14916,7 @@ class Explorer(QMainWindow):
 
     def closeEvent(self, e):
         if self.engine.busy():
-            r = QMessageBox.question(self, APP_NAME, "Es werden noch Dateien übertragen.\n\nAbbrechen und schließen?")
+            r = neo_question(self, APP_NAME, "Es werden noch Dateien übertragen.\n\nAbbrechen und schließen?")
             if r != QMessageBox.Yes:
                 e.ignore()
                 return
