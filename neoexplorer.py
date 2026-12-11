@@ -70,7 +70,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QColo
 
 APP_NAME = "Neo Explorer"
 APP_ID = "neoexplorer"
-VERSION = "1.3.40"
+VERSION = "1.3.41"
 
 LOCALE = QLocale(QLocale.German, QLocale.Germany)
 MIME_DB = QMimeDatabase()
@@ -2410,6 +2410,17 @@ class RubberBand(QObject):
         self._finish()
 
     def _offset(self):
+        """Wie weit der Inhalt verschoben ist – in Pixeln. Die Scrollleisten taugen dafür nicht überall:
+        die Detailansicht scrollt zeilenweise (Wert = Zeilennummer). Deshalb über die Lage der ersten Zeile."""
+        try:
+            model = self.v.model()
+            root = self.v.rootIndex()
+            if model is not None and model.rowCount(root) > 0:
+                vr = self.v.visualRect(model.index(0, 0, root))
+                if vr.isValid():
+                    return QPoint(-vr.x(), -vr.y())
+        except (RuntimeError, TypeError):
+            pass
         return QPoint(self.v.horizontalScrollBar().value(), self.v.verticalScrollBar().value())
 
     def _can_start(self, pos):
@@ -2471,6 +2482,11 @@ class RubberBand(QObject):
         # der Rahmen stehen. Qt liefert die Bewegungen nach dem Drücken ohnehin an die Liste (implizit).
         self.active = True
         QApplication.instance().installEventFilter(self)     # Loslassen auch außerhalb der Liste mitbekommen
+        # Scrollen während des Rahmens (Mausrad, Leiste, Rand-Scrollen): Markierung sofort nachziehen
+        if not getattr(self, "_sb_hooked", False):
+            self._sb_hooked = True
+            for sb in (self.v.verticalScrollBar(), self.v.horizontalScrollBar()):
+                sb.valueChanged.connect(self._scrolled)
         if getattr(self, "_watch", None) is None:
             # Wächter: ist die linke Taste nicht mehr gedrückt, ist der Rahmen weg – egal, ob das
             # Loslassen-Ereignis ankam oder nicht
@@ -2486,6 +2502,10 @@ class RubberBand(QObject):
         if not (QGuiApplication.mouseButtons() & Qt.LeftButton):
             self.pressed = False
             self._finish()
+
+    def _scrolled(self, *_):
+        if self.active and self.start is not None and getattr(self, "_last_pos", None) is not None:
+            QTimer.singleShot(0, lambda: self.active and self.start is not None and self._update(self._last_pos))
 
     def _finish(self):
         was = self.active
@@ -2524,6 +2544,26 @@ class RubberBand(QObject):
             if self.active or self.start is not None:
                 self.pressed = False
                 self._finish()
+            return True
+        if t == QEvent.Wheel and obj is vp and self.active and self.start is not None:
+            # Mausrad während des Rahmens: selbst scrollen, Qt bekommt das Rad nicht (sonst greift dessen
+            # eigenes Markieren) – die Markierung wächst über _scrolled sofort mit
+            if BAND_DEBUG:
+                print(f"[rahmen] Wheel an der Liste delta={ev.angleDelta().y()} tasten={int(ev.buttons().value)}", flush=True)
+            sb = self.v.verticalScrollBar()
+            if ev.modifiers() & Qt.ShiftModifier or (ev.angleDelta().y() == 0 and ev.angleDelta().x() != 0):
+                sb = self.v.horizontalScrollBar()
+            pd = ev.pixelDelta()
+            ad = ev.angleDelta()
+            if self.v.verticalScrollMode() == QAbstractItemView.ScrollPerPixel and not pd.isNull() and sb is self.v.verticalScrollBar():
+                step = -pd.y()
+            else:
+                d = ad.y() or ad.x()
+                step = -round(d / 120 * QApplication.wheelScrollLines() * max(1, sb.singleStep()))
+                if step == 0 and d:
+                    step = -1 if d > 0 else 1
+            self._last_pos = vp.mapFromGlobal(ev.globalPosition().toPoint())
+            sb.setValue(sb.value() + step)
             return True
         if self.active and obj is not vp and not isinstance(obj, QWidget):
             # Ereignisse an das Fenster selbst (QWindow) NIE schlucken – sonst kommt das Loslassen nicht mehr
@@ -2646,12 +2686,15 @@ class RubberBand(QObject):
     def _autoscroll(self, pos):
         vp = self.v.viewport().rect()
         sb = self.v.verticalScrollBar()
+        # Detailansicht scrollt zeilenweise: dort eine Zeile statt 20 (das wären 20 Zeilen)
+        step = 20 if self.v.verticalScrollMode() == QAbstractItemView.ScrollPerPixel else 1
         if pos.y() < vp.top() + 8:
-            sb.setValue(sb.value() - 20)
+            sb.setValue(sb.value() - step)
         elif pos.y() > vp.bottom() - 8:
-            sb.setValue(sb.value() + 20)
+            sb.setValue(sb.value() + step)
 
     def _update(self, pos):
+        self._last_pos = QPoint(pos)
         off = self._offset()
         a = self.start - off
         r = QRect(a, pos).normalized()
