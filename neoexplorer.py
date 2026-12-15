@@ -70,7 +70,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QColo
 
 APP_NAME = "Neo Explorer"
 APP_ID = "neoexplorer"
-VERSION = "1.3.42"
+VERSION = "1.3.43"
 
 LOCALE = QLocale(QLocale.German, QLocale.Germany)
 MIME_DB = QMimeDatabase()
@@ -404,6 +404,8 @@ DEFAULTS = {
     "copyDisplay": "own",       # Fortschritt: "own" = eigenes Fenster, "system" = KDE-Benachrichtigung (kioclient)
     "copyQueue": True,          # weitere Aufträge in die Warteschlange statt gleichzeitig
     "copyVerify": False,        # nach dem Kopieren mit Prüfsumme kontrollieren
+    "afterDelay": 60,           # „Wenn alles fertig ist: Herunterfahren …“ – Countdown in Sekunden
+    "afterOnError": False,      # auch dann herunterfahren, wenn beim Kopieren Fehler auftraten
     "showPC": True,
     "showNetwork": True,
     "showServers": True,
@@ -4358,6 +4360,20 @@ class CopyEngine(QThread):
                 del self.queue[i]
         self.queue_changed.emit()
 
+    def move_pending(self, i, j):
+        """Auftrag i in der Warteschlange an Stelle j schieben (0 = als Nächstes)."""
+        with self.lock:
+            n = len(self.queue)
+            if not (0 <= i < n) or i == j:
+                return
+            j = max(0, min(n - 1, j))
+            items = list(self.queue)
+            t = items.pop(i)
+            items.insert(j, t)
+            self.queue.clear()
+            self.queue.extend(items)
+        self.queue_changed.emit()
+
     def set_paused(self, paused):
         (self.pause_ev.clear if paused else self.pause_ev.set)()
 
@@ -4594,6 +4610,7 @@ class CopyEngine(QThread):
                 raise SkipFile()
             if got != (h if isinstance(h, str) else h.hexdigest()):
                 res["verify_failed"].append(dp)
+                res.setdefault("verify_pairs", []).append((sp, dp))
             else:
                 res["verified"] += 1
             s["verifying"] = False
@@ -4864,14 +4881,23 @@ class CopyReport(QDialog):
         head.setTextFormat(Qt.RichText)
         lay.addWidget(head)
         self.list = QListWidget()
+        self.list.setSelectionMode(QAbstractItemView.ExtendedSelection)
+        pairs = dict((dp, (sp, dp)) for sp, dp in r.get("verify_pairs", []))
         for t in r["verify_failed"]:
             it = QListWidgetItem("Abweichung: " + t)
             it.setForeground(QColor("#ff9b8a"))
+            it.setData(Qt.UserRole, pairs.get(t))
             self.list.addItem(it)
+        failed = list(r.get("failed", []))
         for t in r["errors"]:
             it = QListWidgetItem(t)
             it.setForeground(QColor("#ff9b8a"))
+            pair = next((pr for pr in failed if t.startswith(os.path.basename(pr[0].rstrip("/")) + ":")), None)
+            if pair:
+                failed.remove(pair)
+            it.setData(Qt.UserRole, pair)
             self.list.addItem(it)
+        self.list.itemSelectionChanged.connect(self._sel_changed)
         lay.addWidget(self.list, 1)
         if r.get("meta_warn"):
             hint = QLabel(f"Hinweis: Bei {r['meta_warn']} Element{'' if r['meta_warn'] == 1 else 'en'} konnten Rechte "
@@ -4884,14 +4910,18 @@ class CopyReport(QDialog):
         b_copy.clicked.connect(self._copy_list)
         row.addWidget(b_copy)
         row.addStretch(1)
-        self.b_retry = QPushButton("Fehlgeschlagene erneut versuchen")
-        self.b_retry.setEnabled(bool(r.get("failed")))
-        self.b_retry.clicked.connect(self._retry)
+        self.b_sel = QPushButton("Markierte erneut kopieren")
+        self.b_sel.setEnabled(False)
+        self.b_sel.clicked.connect(lambda: self._retry(True))
+        row.addWidget(self.b_sel)
+        self.b_retry = QPushButton("Alle erneut kopieren")
+        self.b_retry.setEnabled(bool(self._pairs(False)))
+        self.b_retry.clicked.connect(lambda: self._retry(False))
         row.addWidget(self.b_retry)
         b_close = QPushButton("Schließen")
         b_close.clicked.connect(self.close)
         row.addWidget(b_close)
-        for b in (b_copy, self.b_retry, b_close):
+        for b in (b_copy, self.b_sel, self.b_retry, b_close):
             b.setObjectName("copybtn")
         lay.addLayout(row)
         self.setObjectName("copywin")
@@ -4908,10 +4938,32 @@ class CopyReport(QDialog):
         lines = [self.list.item(i).text() for i in range(self.list.count())]
         QGuiApplication.clipboard().setText("\n".join(lines))
 
-    def _retry(self):
-        jobs = [(sp, dp) for sp, dp in self.r.get("failed", []) if os.path.exists(sp)]
-        if jobs:
-            self.ex.run_jobs(jobs, self.r["move"])
+    def _pairs(self, selected):
+        items = self.list.selectedItems() if selected else [self.list.item(i) for i in range(self.list.count())]
+        out = []
+        for it in items:
+            pr = it.data(Qt.UserRole)
+            if pr and os.path.exists(pr[0]) and tuple(pr) not in out:
+                out.append(tuple(pr))
+        return out
+
+    def _sel_changed(self):
+        self.b_sel.setEnabled(bool(self._pairs(True)))
+
+    def _retry(self, selected=False):
+        """Erneut als eigener Auftrag – gleiches Ziel, immer mit Prüfen; die fehlerhafte Kopie wird ersetzt."""
+        jobs = self._pairs(selected)
+        if not jobs:
+            return
+        ex = self.ex
+        ex.engine.kio_direct = ex.cfg["kioCopy"]
+        ex.engine.add(jobs, self.r["move"], True, os.path.dirname(jobs[0][1]))
+        QTimer.singleShot(350, lambda: ex.copy_window.show() if ex.engine.busy() else None)
+        if selected:
+            for it in self.list.selectedItems():
+                self.list.takeItem(self.list.row(it))
+            if self.list.count():
+                return
         self.close()
 
 
@@ -5023,6 +5075,94 @@ class SpeedGraph(QWidget):
         p.drawText(r.adjusted(8, 4, -8, -4), Qt.AlignTop | Qt.AlignRight, f"max. {human_size(int(top))}/s")
 
 
+AFTER_ACTIONS = (("none", "Nichts tun"), ("shutdown", "PC herunterfahren"), ("reboot", "Neu starten"),
+                 ("suspend", "Energie sparen"), ("logout", "Abmelden"))
+
+
+def power_action(key):
+    """Herunterfahren/Neustart/Abmelden über KDE (Sitzung wird sauber beendet, Programme fragen ggf. nach),
+    sonst systemd. Energie sparen über logind."""
+    kde = {"shutdown": "logoutAndShutdown", "reboot": "logoutAndReboot", "logout": "logout"}.get(key)
+    from PySide6.QtDBus import QDBus, QDBusConnection, QDBusMessage
+    if kde:
+        msg = QDBusMessage.createMethodCall("org.kde.Shutdown", "/Shutdown", "org.kde.Shutdown", kde)
+        reply = QDBusConnection.sessionBus().call(msg, QDBus.Block, 5000)
+        if reply.type() != QDBusMessage.ErrorMessage:
+            return True
+    cmd = {"shutdown": ["systemctl", "poweroff"], "reboot": ["systemctl", "reboot"],
+           "suspend": ["systemctl", "suspend"], "logout": ["loginctl", "terminate-session", os.environ.get("XDG_SESSION_ID", "")]}.get(key)
+    return bool(cmd) and QProcess.startDetached(cmd[0], cmd[1:])
+
+
+class PowerCountdown(QDialog):
+    """„PC wird in 60 s heruntergefahren“ – mit Abbrechen und Sofort."""
+
+    def __init__(self, explorer, key, secs):
+        # eigenes Fenster: das Explorer-Fenster kann längst geschlossen (im Hintergrund geparkt) sein
+        super().__init__(None)
+        self.setWindowFlag(Qt.Window, True)
+        self.setWindowIcon(explorer.windowIcon())
+        self.ex = explorer
+        explorer._power_dlg = self
+        self.key, self.left = key, max(5, int(secs))
+        self.setWindowTitle("Kopieren fertig")
+        self.setAttribute(Qt.WA_DeleteOnClose)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(22, 18, 22, 16)
+        lay.setSpacing(10)
+        self.label = QLabel()
+        self.label.setTextFormat(Qt.RichText)
+        lay.addWidget(self.label)
+        self.bar = QProgressBar()
+        self.bar.setRange(0, self.left)
+        self.bar.setTextVisible(False)
+        self.bar.setFixedHeight(6)
+        lay.addWidget(self.bar)
+        row = QHBoxLayout()
+        row.addStretch(1)
+        now = QPushButton("Jetzt")
+        now.clicked.connect(self._go)
+        cancel = QPushButton("Abbrechen")
+        cancel.setDefault(True)
+        cancel.clicked.connect(self.close)
+        for b in (now, cancel):
+            b.setObjectName("copybtn")
+            row.addWidget(b)
+        lay.addLayout(row)
+        self.setObjectName("copywin")
+        neo_frame(self, explorer)
+        c = explorer.colors
+        self.setStyleSheet(self.styleSheet() +
+                           f"QPushButton#copybtn {{ background: {c['hover']}; color: {c['text']}; border: 1px solid "
+                           f"{c['buttonBorder']}; border-radius: 6px; padding: 5px 16px; }}"
+                           f"QProgressBar {{ background: {c['hover']}; border: none; border-radius: 3px; }}"
+                           f"QProgressBar::chunk {{ background: {c['accent']}; border-radius: 3px; }}")
+        self.timer = QTimer(self)
+        self.timer.setInterval(1000)
+        self.timer.timeout.connect(self._tick)
+        self.timer.start()
+        self._show()
+        self.resize(420, self.sizeHint().height())
+
+    def _show(self):
+        verb = dict(AFTER_ACTIONS).get(self.key, "")
+        self.label.setText(f"<b>Alle Kopieraufträge sind fertig.</b><br>{verb} in <b>{self.left} s</b> …")
+        self.bar.setValue(self.left)
+
+    def _tick(self):
+        self.left -= 1
+        if self.left <= 0:
+            self._go()
+            return
+        self._show()
+
+    def _go(self):
+        self.timer.stop()
+        self.close()
+        if not power_action(self.key):
+            neo_warning(self.ex, APP_NAME, "Das hat nicht geklappt – bitte selbst ausführen.")
+
+
 class CopyWindow(QDialog):
     """Eigenes Fortschrittsfenster: Datei, Gesamtfortschritt, Tempo, Restzeit, Warteschlange."""
 
@@ -5089,7 +5229,37 @@ class CopyWindow(QDialog):
         self.queue.setMaximumHeight(110)
         self.queue.setContextMenuPolicy(Qt.CustomContextMenu)
         self.queue.customContextMenuRequested.connect(self._queue_menu)
+        # Reihenfolge per Ziehen ändern
+        self.queue.setDragDropMode(QAbstractItemView.InternalMove)
+        self.queue.setDefaultDropAction(Qt.MoveAction)
+        self.queue.model().rowsMoved.connect(self._queue_moved)
         lay.addWidget(self.queue)
+        qrow = QHBoxLayout()
+        qrow.setSpacing(4)
+        self.q_btns = []
+        for label, tip, fn in (("▲", "Nach oben", lambda: self._queue_step(-1)),
+                               ("▼", "Nach unten", lambda: self._queue_step(1)),
+                               ("Als Nächstes", "Diesen Auftrag als nächsten ausführen", lambda: self._queue_to(0)),
+                               ("Entfernen", "Aus der Warteschlange entfernen", self._queue_remove)):
+            b = QPushButton(label)
+            b.setToolTip(tip)
+            b.setObjectName("copybtn")
+            b.clicked.connect(fn)
+            qrow.addWidget(b)
+            self.q_btns.append(b)
+        qrow.addStretch(1)
+        lay.addLayout(qrow)
+        arow = QHBoxLayout()
+        arow.addWidget(QLabel("Wenn alles fertig ist:"))
+        self.after = QComboBox()
+        for key, label in AFTER_ACTIONS:
+            self.after.addItem(label, key)
+        self.after.setToolTip("Gilt, wenn die ganze Warteschlange abgearbeitet ist – vorher kommt ein Countdown "
+                              "zum Abbrechen. Wird nicht gemerkt.")
+        self.after.currentIndexChanged.connect(lambda *_: setattr(self.ex, "_after_errors", False))
+        arow.addWidget(self.after)
+        arow.addStretch(1)
+        lay.addLayout(arow)
         lay.addSpacing(6)
         row = QHBoxLayout()
         row.setSpacing(6)
@@ -5184,9 +5354,42 @@ class CopyWindow(QDialog):
         it = self.queue.itemAt(pos)
         if it is None:
             return
+        row = self.queue.row(it)
+        n = self.queue.count()
         m = QMenu(self)
-        m.addAction("Aus der Warteschlange entfernen", lambda: self.engine.remove_pending(self.queue.row(it)))
+        a = m.addAction("Als Nächstes ausführen", lambda: self.engine.move_pending(row, 0))
+        a.setEnabled(row > 0)
+        a = m.addAction("Nach oben", lambda: self.engine.move_pending(row, row - 1))
+        a.setEnabled(row > 0)
+        a = m.addAction("Nach unten", lambda: self.engine.move_pending(row, row + 1))
+        a.setEnabled(row < n - 1)
+        a = m.addAction("Ans Ende", lambda: self.engine.move_pending(row, n - 1))
+        a.setEnabled(row < n - 1)
+        m.addSeparator()
+        m.addAction("Aus der Warteschlange entfernen", lambda: self.engine.remove_pending(row))
         m.exec(self.queue.viewport().mapToGlobal(pos))
+
+    def _queue_moved(self, _parent, start, _end, _dest, row):
+        # Qt hat die Zeile schon verschoben – Ziel umrechnen (row = Einfügeposition vor dem Entfernen)
+        j = row - 1 if row > start else row
+        QTimer.singleShot(0, lambda: self.engine.move_pending(start, j))
+
+    def _queue_step(self, d):
+        r = self.queue.currentRow()
+        if r >= 0:
+            self.engine.move_pending(r, r + d)
+            QTimer.singleShot(0, lambda: self.queue.setCurrentRow(max(0, min(self.queue.count() - 1, r + d))))
+
+    def _queue_to(self, j):
+        r = self.queue.currentRow()
+        if r >= 0:
+            self.engine.move_pending(r, j)
+            QTimer.singleShot(0, lambda: self.queue.setCurrentRow(j))
+
+    def _queue_remove(self):
+        r = self.queue.currentRow()
+        if r >= 0:
+            self.engine.remove_pending(r)
 
     def fill_queue(self):
         self.queue.clear()
@@ -5198,6 +5401,8 @@ class CopyWindow(QDialog):
         self.queue.setVisible(has)
         self.queue_label.setVisible(has)
         self.btn_all.setVisible(has)
+        for b in self.q_btns:
+            b.setVisible(has)
         self.adjustSize()
 
     def update_status(self, s):
@@ -8287,6 +8492,8 @@ class OptionsDialog(QDialog):
                                                        ("system", "KDE-Systemanzeige (Benachrichtigung)")]))
         f.addRow("", check("copyQueue", "Neue Aufträge in die Warteschlange stellen"))
         f.addRow("Prüfen:", check("copyVerify", "Nach dem Kopieren prüfen (Prüfsumme von der Platte)"))
+        f.addRow("Countdown vor Herunterfahren:", slider("afterDelay", 10, 300, " s", 5))
+        f.addRow("", check("afterOnError", "Auch herunterfahren, wenn beim Kopieren Fehler auftraten"))
         f.addRow("Fenster:", check("copyOwnWindow", "Kopierfenster als eigenes Fenster (wird nicht mit Neo Explorer minimiert)"))
         f.addRow("", check("taskbarProgress", "Fortschritt auf dem Neo-Explorer-Symbol in der Taskleiste zeigen"))
         f.addRow("", check("copyOnTop", "Kopierfenster immer im Vordergrund"))
@@ -13723,6 +13930,8 @@ class Explorer(QMainWindow):
 
     def _task_done(self, r):
         failed = bool(r["verify_failed"] or r["errors"])
+        if failed:
+            self._after_errors = True
         if failed and self.cfg["taskbarProgress"]:
             # Fehler: Symbol bleibt rot stehen, bis die Fehlerliste geschlossen wird
             _TB_ERROR[0] = True
@@ -13765,8 +13974,23 @@ class Explorer(QMainWindow):
 
     def _copy_idle(self):
         if not self.engine.busy():
+            cw = self._copy_window
+            key = cw.after.currentData() if cw is not None else "none"
             self.copy_window.hide()
             self.copy_badge.setVisible(False)
+            if key and key != "none":
+                cw.after.setCurrentIndex(0)          # nicht merken – jedes Mal neu wählen
+                if getattr(self, "_after_errors", False) and not self.cfg["afterOnError"]:
+                    self.status.setText("Fehler beim Kopieren – PC wird nicht heruntergefahren")
+                    return
+                dlg = PowerCountdown(self, key, self.cfg["afterDelay"])
+                dlg.show()
+                dlg.raise_()
+                if QGuiApplication.platformName() == "wayland":
+                    QTimer.singleShot(300, lambda: kwin_keep_above("Kopieren fertig", True))
+                else:
+                    dlg.setWindowFlag(Qt.WindowStaysOnTopHint, True)
+                    dlg.show()
 
     def reveal_file(self, path):
         """Datei im aktuellen Ordner markieren und hinscrollen (z. B. „In Ordner anzeigen“ aus dem Browser)."""
