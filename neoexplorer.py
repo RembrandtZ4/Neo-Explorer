@@ -55,7 +55,7 @@ import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-from PySide6.QtCore import (QByteArray, QDate, QDateTime, QFileSystemWatcher, QPoint, QPointF, QRect, QRectF, QCollator, QDir, QEvent, QFileInfo, QItemSelection, QItemSelectionModel, QLocale, QMimeData,
+from PySide6.QtCore import (QByteArray, QDate, QDateTime, QFileDevice, QFileSystemWatcher, QPoint, QPointF, QRect, QRectF, QCollator, QDir, QEvent, QFileInfo, QItemSelection, QItemSelectionModel, QLocale, QMimeData,
                             QMimeDatabase, QModelIndex, QPersistentModelIndex, QObject, QRunnable, QSettings, QSize, QProcess, QProcessEnvironment, QSortFilterProxyModel, QTime, QTimeZone,
                             QStandardPaths, QStorageInfo, Qt, QThread, QThreadPool, QTimer, QUrl, Signal)
 from PySide6.QtGui import (QAbstractFileIconProvider, QColor, QDesktopServices, QGuiApplication, QIcon, QImage,
@@ -70,7 +70,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QColo
 
 APP_NAME = "Neo Explorer"
 APP_ID = "neoexplorer"
-VERSION = "1.3.43"
+VERSION = "1.3.44"
 
 LOCALE = QLocale(QLocale.German, QLocale.Germany)
 MIME_DB = QMimeDatabase()
@@ -400,6 +400,7 @@ DEFAULTS = {
     "searchPC": True,           # Suche unter „Dieser PC“ durchsucht alle Laufwerke
     "searchNetwork": True,      # Netzlaufwerke (kio-fuse) mit durchsuchen
     "searchSystem": False,      # „/“ mit durchsuchen (viele Systemdateien)
+    "searchTags": True,         # Suche findet auch Dateien über ihre Schlagwörter
     "tabDragOut": True,         # Tab aus der Leiste ziehen → eigenes Fenster
     "copyDisplay": "own",       # Fortschritt: "own" = eigenes Fenster, "system" = KDE-Benachrichtigung (kioclient)
     "copyQueue": True,          # weitere Aufträge in die Warteschlange statt gleichzeitig
@@ -3687,12 +3688,29 @@ class ThumbCache(QObject):
 
 COL_NAME, COL_SIZE, COL_TYPE, COL_DATE = 0, 1, 2, 3
 COL_CREATED, COL_DIMS, COL_LENGTH, COL_ARTIST = 4, 5, 6, 7          # zusätzliche Spalten (standardmäßig aus)
-EXTRA_COLS = (COL_CREATED, COL_DIMS, COL_LENGTH, COL_ARTIST)
-N_COLS = 8
+# ab 1.3.44: weitere Spalten (Spaltenkopf ▸ Rechtsklick, gruppiert wie bei Windows „Weitere …“)
+(COL_ACCESSED, COL_EXT, COL_PATH, COL_OWNER, COL_PERMS, COL_COUNT, COL_RATING, COL_TAGS,
+ COL_TAKEN, COL_CAMERA, COL_DPI, COL_TITLE, COL_ALBUM, COL_YEAR, COL_GENRE, COL_TRACK, COL_BITRATE,
+ COL_FPS, COL_CODEC, COL_PAGES, COL_AUTHOR) = range(8, 29)
+OLD_N_COLS = 8                       # so viele Spalten hatten gespeicherte Ansichten vor 1.3.44
+EXTRA_COLS = (COL_CREATED, COL_DIMS, COL_LENGTH, COL_ARTIST) + tuple(range(8, 29))
+N_COLS = 29
+COL_MENU = [("Allgemein", [COL_CREATED, COL_ACCESSED, COL_EXT, COL_PATH, COL_OWNER, COL_PERMS, COL_COUNT]),
+            ("Bewertung und Schlagwörter", [COL_RATING, COL_TAGS]),
+            ("Bilder", [COL_DIMS, COL_TAKEN, COL_CAMERA, COL_DPI]),
+            ("Musik", [COL_ARTIST, COL_TITLE, COL_ALBUM, COL_YEAR, COL_GENRE, COL_TRACK, COL_LENGTH, COL_BITRATE]),
+            ("Video", [COL_LENGTH, COL_DIMS, COL_FPS, COL_CODEC, COL_BITRATE]),
+            ("Dokumente", [COL_PAGES, COL_AUTHOR, COL_TITLE])]
+NUM_COLS = {COL_SIZE, COL_LENGTH, COL_COUNT, COL_YEAR, COL_TRACK, COL_BITRATE, COL_FPS, COL_PAGES, COL_DPI}
 # Strg+Umschalt+1 … 8 wie im Windows-Explorer
 VIEW_SHORTCUT_MODES = ["xl", "large", "medium", "small", "list", "details", "tiles", "content"]
 COL_LABELS = {COL_NAME: "Name", COL_SIZE: "Größe", COL_TYPE: "Typ", COL_DATE: "Änderungsdatum",
-              COL_CREATED: "Erstelldatum", COL_DIMS: "Abmessungen", COL_LENGTH: "Länge", COL_ARTIST: "Interpret"}
+              COL_CREATED: "Erstelldatum", COL_DIMS: "Abmessungen", COL_LENGTH: "Länge", COL_ARTIST: "Interpret",
+              COL_ACCESSED: "Letzter Zugriff", COL_EXT: "Dateiendung", COL_PATH: "Ort", COL_OWNER: "Besitzer",
+              COL_PERMS: "Rechte", COL_COUNT: "Elemente", COL_RATING: "Bewertung", COL_TAGS: "Schlagwörter",
+              COL_TAKEN: "Aufnahmedatum", COL_CAMERA: "Kamera", COL_DPI: "Auflösung (DPI)", COL_TITLE: "Titel",
+              COL_ALBUM: "Album", COL_YEAR: "Jahr", COL_GENRE: "Genre", COL_TRACK: "Nr.", COL_BITRATE: "Bitrate",
+              COL_FPS: "Bildrate", COL_CODEC: "Format (Video/Audio)", COL_PAGES: "Seiten", COL_AUTHOR: "Autor"}
 GROUPS = [("none", "(Keine)"), ("name", "Name"), ("type", "Typ"), ("date", "Änderungsdatum"), ("size", "Größe")]
 HAS_FFPROBE = shutil.which("ffprobe")
 MEDIA_SUFFIXES = VIDEO_SUFFIXES | {"mp3", "flac", "ogg", "oga", "opus", "m4a", "aac", "wav", "wma", "ape", "wv", "mka", "aiff", "alac"}
@@ -3722,14 +3740,186 @@ def probe_media(path):
         out["duration"] = float(fmt.get("duration") or 0)
     except ValueError:
         pass
-    for key in ("artist", "album_artist", "album", "title"):
+    for key in ("artist", "album_artist", "album", "title", "genre"):
         if tags.get(key):
             out[key] = tags[key]
+    m = re.match(r"\s*(\d{4})", tags.get("date") or tags.get("year") or "")
+    if m:
+        out["year"] = int(m.group(1))
+    m = re.match(r"\s*(\d+)", tags.get("track") or "")
+    if m:
+        out["track"] = int(m.group(1))
+    try:
+        if fmt.get("bit_rate"):
+            out["bitrate"] = int(fmt["bit_rate"])
+    except ValueError:
+        pass
+    vc = ac = ""
     for st in data.get("streams", []):
-        if st.get("codec_type") == "video" and st.get("width") and (st.get("disposition") or {}).get("attached_pic") != 1:
-            out["dims"] = (int(st["width"]), int(st["height"]))
-            break
+        if st.get("codec_type") == "video" and (st.get("disposition") or {}).get("attached_pic") != 1:
+            if st.get("width") and "dims" not in out:
+                out["dims"] = (int(st["width"]), int(st["height"]))
+            vc = vc or (st.get("codec_name") or "")
+            fr = st.get("avg_frame_rate") or st.get("r_frame_rate") or ""
+            try:
+                a, b = fr.split("/") if "/" in fr else (fr, "1")
+                if float(b) and float(a) and "fps" not in out:
+                    out["fps"] = float(a) / float(b)
+            except ValueError:
+                pass
+        elif st.get("codec_type") == "audio":
+            ac = ac or (st.get("codec_name") or "")
+    nice = {"h264": "H.264", "hevc": "H.265", "av1": "AV1", "vp9": "VP9", "mpeg4": "MPEG-4", "aac": "AAC",
+            "mp3": "MP3", "ac3": "AC-3", "eac3": "E-AC-3", "dts": "DTS", "flac": "FLAC", "opus": "Opus", "vorbis": "Vorbis"}
+    codecs = [nice.get(c, c.upper()) for c in (vc, ac) if c]
+    if codecs:
+        out["codec"] = " / ".join(codecs)
     return out
+
+
+def exif_basic(path):
+    """Aufnahmedatum, Kamera und DPI – für JPEG/TIFF ohne Zusatzprogramm, sonst über exiftool (falls da)."""
+    import struct
+    out = {}
+    try:
+        with open(path, "rb") as f:
+            head = f.read(2)
+            if head == b"\xff\xd8":                       # JPEG: APP1-Segment mit „Exif“ suchen
+                tiff = None
+                while True:
+                    m = f.read(4)
+                    if len(m) < 4 or m[0] != 0xFF:
+                        break
+                    seg, ln = m[1], struct.unpack(">H", m[2:])[0]
+                    if seg == 0xE1:
+                        data = f.read(ln - 2)
+                        if data[:6] == b"Exif\x00\x00":
+                            tiff = data[6:]
+                        break
+                    if seg in (0xDA, 0xD9):
+                        break
+                    f.seek(ln - 2, 1)
+            elif head in (b"II", b"MM"):
+                f.seek(0)
+                tiff = f.read(256 * 1024)
+            else:
+                tiff = None
+    except OSError:
+        tiff = None
+    if tiff and len(tiff) > 8:
+        try:
+            end = "<" if tiff[:2] == b"II" else ">"
+
+            def ifd(off):
+                n = struct.unpack(end + "H", tiff[off:off + 2])[0]
+                tags = {}
+                for i in range(n):
+                    e = off + 2 + 12 * i
+                    tag, typ, cnt = struct.unpack(end + "HHI", tiff[e:e + 8])
+                    val = tiff[e + 8:e + 12]
+                    if typ == 2:                              # ASCII
+                        o = struct.unpack(end + "I", val)[0] if cnt > 4 else None
+                        raw = tiff[o:o + cnt] if o is not None else val[:cnt]
+                        tags[tag] = raw.split(b"\x00")[0].decode(errors="replace").strip()
+                    elif typ == 5:                            # RATIONAL
+                        o = struct.unpack(end + "I", val)[0]
+                        a, b = struct.unpack(end + "II", tiff[o:o + 8])
+                        tags[tag] = a / b if b else 0
+                    elif typ == 3:
+                        tags[tag] = struct.unpack(end + "H", val[:2])[0]
+                    elif typ == 4:
+                        tags[tag] = struct.unpack(end + "I", val)[0]
+                return tags
+            ifd0 = ifd(struct.unpack(end + "I", tiff[4:8])[0])
+            make, model = ifd0.get(0x010F, ""), ifd0.get(0x0110, "")
+            if model:
+                out["camera"] = model if make and model.lower().startswith(make.split()[0].lower()) else f"{make} {model}".strip()
+            if ifd0.get(0x011A):
+                out["dpi"] = int(round(ifd0[0x011A]))
+            if 0x8769 in ifd0:
+                ex = ifd(ifd0[0x8769])
+                dt = ex.get(0x9003) or ex.get(0x9004)
+                if dt:
+                    out["taken"] = dt
+            if "taken" not in out and ifd0.get(0x0132):
+                out["taken"] = ifd0[0x0132]
+        except (struct.error, IndexError, ValueError, ZeroDivisionError):
+            pass
+    elif shutil.which("exiftool"):
+        try:
+            r = subprocess.run(["exiftool", "-s2", "-Make", "-Model", "-DateTimeOriginal", "-XResolution", path],
+                               capture_output=True, text=True, timeout=6)
+            kv = dict(line.partition(": ")[::2] for line in r.stdout.splitlines())
+            if kv.get("Model"):
+                out["camera"] = kv["Model"] if kv.get("Make", "").split(" ")[0].lower() in kv["Model"].lower() \
+                    else f"{kv.get('Make', '')} {kv['Model']}".strip()
+            if kv.get("DateTimeOriginal"):
+                out["taken"] = kv["DateTimeOriginal"]
+            if kv.get("XResolution", "").isdigit():
+                out["dpi"] = int(kv["XResolution"])
+        except (OSError, subprocess.SubprocessError, ValueError):
+            pass
+    if out.get("taken"):
+        m = re.match(r"(\d{4})[:-](\d\d)[:-](\d\d)[ T](\d\d):(\d\d)", out["taken"])
+        if m:
+            y, mo, d, h, mi = m.groups()
+            out["taken_sort"] = f"{y}{mo}{d}{h}{mi}"
+            out["taken"] = f"{d}.{mo}.{y} {h}:{mi}"
+    return out
+
+
+def doc_info(path):
+    """Seiten, Autor und Titel: PDF über pdfinfo, Office/LibreOffice-Dateien aus ihren Metadaten (ZIP)."""
+    suf = path.rsplit(".", 1)[-1].lower()
+    out = {}
+    if suf == "pdf" and shutil.which("pdfinfo"):
+        try:
+            r = subprocess.run(["pdfinfo", path], capture_output=True, text=True, timeout=6)
+            for line in r.stdout.splitlines():
+                k, _sep, v = line.partition(":")
+                v = v.strip()
+                if k == "Pages" and v.isdigit():
+                    out["pages"] = int(v)
+                elif k == "Author" and v:
+                    out["author"] = v
+                elif k == "Title" and v:
+                    out["title"] = v
+        except (OSError, subprocess.SubprocessError):
+            pass
+    elif suf in ("docx", "xlsx", "pptx", "odt", "ods", "odp"):
+        import zipfile
+        try:
+            with zipfile.ZipFile(path) as z:
+                if suf.startswith("o"):
+                    xml = z.read("meta.xml").decode(errors="replace")
+                    pages = re.search(r'meta:page-count="(\d+)"', xml)
+                    author = re.search(r"<meta:initial-creator>(.*?)</", xml) or re.search(r"<dc:creator>(.*?)</", xml)
+                else:
+                    xml = z.read("docProps/core.xml").decode(errors="replace")
+                    try:
+                        app = z.read("docProps/app.xml").decode(errors="replace")
+                    except KeyError:
+                        app = ""
+                    pages = re.search(r"<Pages>(\d+)</Pages>", app) or re.search(r"<Slides>(\d+)</Slides>", app)
+                    author = re.search(r"<dc:creator>(.*?)</", xml)
+                title = re.search(r"<dc:title>(.*?)</", xml)
+                if pages:
+                    out["pages"] = int(pages.group(1))
+                if author and author.group(1).strip():
+                    out["author"] = _html.unescape(author.group(1).strip())
+                if title and title.group(1).strip():
+                    out["title"] = _html.unescape(title.group(1).strip())
+        except (OSError, KeyError, zipfile.BadZipFile, ValueError):
+            pass
+    return out
+
+
+def perm_string(fi):
+    p = fi.permissions()
+    bits = [(QFileDevice.ReadOwner, "r"), (QFileDevice.WriteOwner, "w"), (QFileDevice.ExeOwner, "x"),
+            (QFileDevice.ReadGroup, "r"), (QFileDevice.WriteGroup, "w"), (QFileDevice.ExeGroup, "x"),
+            (QFileDevice.ReadOther, "r"), (QFileDevice.WriteOther, "w"), (QFileDevice.ExeOther, "x")]
+    return "".join(ch if p & b else "-" for b, ch in bits)
 
 
 def dir_size(path, limit=200000):
@@ -3771,6 +3961,13 @@ class MetaJob(QRunnable):
                 val = dir_size(self.path)
             elif self.kind == "media":
                 val = probe_media(self.path)
+            elif self.kind == "exif":
+                val = exif_basic(self.path)
+            elif self.kind == "doc":
+                val = doc_info(self.path)
+            elif self.kind == "count":
+                with os.scandir(self.path) as it:
+                    val = {"n": sum(1 for _ in it)}
             elif self.kind == "dims":
                 sz = QImageReader(self.path).size()
                 val = (sz.width(), sz.height()) if sz.isValid() else ()
@@ -3960,7 +4157,11 @@ class FileProxy(QSortFilterProxyModel):
             if self.pattern and getattr(self, "_match", None) is not None:
                 name = self.fs.fileName(self.fs.index(row, 0, parent))
                 if not self._match(name):
-                    return False
+                    if not (getattr(self, "tag_search", False) and getattr(self, "meta_ok", True)):
+                        return False
+                    t = get_tags(self.fs.filePath(self.fs.index(row, 0, parent)))
+                    if not (t and self._match(",".join(t))):
+                        return False
             if not self.show_hidden:
                 folder = self.fs.filePath(parent)
                 if folder:
@@ -4003,16 +4204,63 @@ class FileProxy(QSortFilterProxyModel):
     def extra_value(self, src, col, display=True):
         """Werte der zusätzlichen Spalten (Medien-Infos aus dem Hintergrund)."""
         fs = self.fs
+        empty = "" if display else None
         if col == COL_CREATED:
             fi = fs.fileInfo(src)                  # vom Modell zwischengespeichert – kein neues stat (Netz!)
             dt = fi.birthTime()
             if not dt.isValid():
                 dt = fi.metadataChangeTime()
             return LOCALE.toString(dt, "dd.MM.yyyy HH:mm") if display else dt
-        if fs.isDir(src) or self.meta is None or not getattr(self, "meta_ok", True):
-            return "" if display else None
+        if col == COL_ACCESSED:
+            dt = fs.fileInfo(src).lastRead()
+            return (LOCALE.toString(dt, "dd.MM.yyyy HH:mm") if display else dt) if dt.isValid() else empty
+        if col == COL_EXT:
+            if fs.isDir(src):
+                return empty
+            name = fs.fileName(src)
+            return name.rsplit(".", 1)[-1].lower() if "." in name[1:] else empty
+        if col == COL_PATH:
+            return os.path.dirname(fs.filePath(src))
+        if col == COL_OWNER:
+            return fs.fileInfo(src).owner()
+        if col == COL_PERMS:
+            return perm_string(fs.fileInfo(src))
         path = fs.filePath(src)
+        ok = self.meta is not None and getattr(self, "meta_ok", True)
+        if col in (COL_RATING, COL_TAGS):
+            if not ok:                              # auf Netzlaufwerken ohne Medien-Infos: nicht nachsehen
+                return empty
+            if col == COL_RATING:
+                r = get_rating(path)
+                return ("★" * r + "☆" * (5 - r) if r else "") if display else r
+            t = get_tags(path)
+            return ", ".join(t) if display else (", ".join(t).casefold() or None)
+        if col == COL_COUNT:
+            if not fs.isDir(src) or not ok:
+                return empty
+            v = self.meta.get(path, "count")
+            n = (v or {}).get("n")
+            return empty if n is None else (str(n) if display else n)
+        if fs.isDir(src) or not ok:
+            return empty
         suf = Path(path).suffix[1:].lower()
+        if col in (COL_TAKEN, COL_CAMERA, COL_DPI):
+            if suf not in IMAGE_SUFFIXES and suf not in ("heic", "heif", "cr2", "nef", "arw", "dng", "raf", "orf", "rw2"):
+                return empty
+            info = self.meta.get(path, "exif") or {}
+            if col == COL_TAKEN:
+                return info.get("taken", "") if display else info.get("taken_sort")
+            if col == COL_CAMERA:
+                return info.get("camera", "") if display else (info.get("camera") or None)
+            v = info.get("dpi")
+            return (str(v) if v else "") if display else v
+        if col in (COL_PAGES, COL_AUTHOR) or (col == COL_TITLE and suf in DOC_SUFFIXES):
+            if suf not in ("pdf", "docx", "xlsx", "pptx", "odt", "ods", "odp"):
+                return empty
+            info = self.meta.get(path, "doc") or {}
+            key = {COL_PAGES: "pages", COL_AUTHOR: "author", COL_TITLE: "title"}[col]
+            v = info.get(key)
+            return (str(v) if v else "") if display else v
         if col == COL_DIMS:
             if suf in IMAGE_SUFFIXES:
                 v = self.meta.get(path, "dims")
@@ -4031,7 +4279,21 @@ class FileProxy(QSortFilterProxyModel):
             return (fmt_duration(d) if d else "") if display else d
         if col == COL_ARTIST:
             return info.get("artist") or info.get("album_artist") or ""
-        return ""
+        if col in (COL_TITLE, COL_ALBUM, COL_GENRE):
+            v = info.get({COL_TITLE: "title", COL_ALBUM: "album", COL_GENRE: "genre"}[col]) or ""
+            return v if display else (v.casefold() or None)
+        if col in (COL_YEAR, COL_TRACK):
+            v = info.get("year" if col == COL_YEAR else "track")
+            return (str(v) if v else "") if display else v
+        if col == COL_BITRATE:
+            v = info.get("bitrate")
+            return (f"{round(v / 1000)} kbit/s" if v else "") if display else v
+        if col == COL_FPS:
+            v = info.get("fps")
+            return (f"{v:.3g} fps" if v else "") if display else v
+        if col == COL_CODEC:
+            return info.get("codec", "") if display else (info.get("codec") or None)
+        return empty
 
     def lessThan(self, left, right):
         fs = self.fs
@@ -4101,7 +4363,7 @@ class FileProxy(QSortFilterProxyModel):
             if self.fs.isDir(src):
                 return f"{name}\nOrdner\nGeändert: {date}"
             return f"{name}\nTyp: {self._type(src)}\nGröße: {human_size(self.fs.size(src))}\nGeändert: {date}"
-        elif role == Qt.TextAlignmentRole and col in (COL_SIZE, COL_LENGTH):
+        elif role == Qt.TextAlignmentRole and col in NUM_COLS:
             return int(Qt.AlignRight | Qt.AlignVCenter)
         elif role == Qt.DecorationRole and col == COL_NAME and self.thumbnails:
             path = self.fs.filePath(src)
@@ -6684,9 +6946,10 @@ class WalkJob(QThread):
     found = Signal(list)
     done = Signal(int)
 
-    def __init__(self, roots, match, hidden=False, limit=5000, parent=None, test=None):
+    def __init__(self, roots, match, hidden=False, limit=5000, parent=None, test=None, tags=False):
         super().__init__(parent)
         self.roots, self.match, self.hidden, self.limit, self.test = roots, match, hidden, limit, test
+        self.tags = tags                       # auch Schlagwörter durchsuchen (xattr user.xdg.tags)
         self.stop = False
 
     def run(self):
@@ -6700,16 +6963,21 @@ class WalkJob(QThread):
                     files = [f for f in files if not f.startswith(".")]
                 nd = len(dirs)
                 for k, name in enumerate(dirs + files):
-                    if self.match(name):
-                        full = os.path.join(folder, name)
-                        if self.test is not None and not self.test(full, k < nd):
+                    full = os.path.join(folder, name)
+                    if not self.match(name):
+                        if not (self.tags and k >= nd):
                             continue
-                        batch.append(full)
-                        n += 1
-                        if n >= self.limit:
-                            self.found.emit(batch)
-                            self.done.emit(n)
-                            return
+                        t = get_tags(full)                 # über Schlagwörter gefunden
+                        if not (t and self.match(",".join(t))):
+                            continue
+                    if self.test is not None and not self.test(full, k < nd):
+                        continue
+                    batch.append(full)
+                    n += 1
+                    if n >= self.limit:
+                        self.found.emit(batch)
+                        self.done.emit(n)
+                        return
                 if batch and time.monotonic() - last > 0.25:
                     self.found.emit(batch)
                     batch, last = [], time.monotonic()
@@ -6722,6 +6990,8 @@ SEARCH_DATES = [("", "Beliebig"), ("today", "Heute"), ("yesterday", "Gestern"), 
                 ("month", "Letzte 30 Tage"), ("year", "Dieses Jahr"), ("older", "Älter als ein Jahr")]
 SEARCH_KINDS = [("", "Alle Arten"), ("folder", "Ordner"), ("image", "Bilder"), ("video", "Videos"), ("music", "Musik"),
                 ("doc", "Dokumente"), ("archive", "Archive")]
+SEARCH_RATINGS = [("", "Jede Bewertung"), ("1", "★ und mehr"), ("2", "★★ und mehr"), ("3", "★★★ und mehr"),
+                  ("4", "★★★★ und mehr"), ("5", "★★★★★")]
 SEARCH_SIZES = [("", "Beliebige Größe"), ("empty", "Leer (0 KB)"), ("tiny", "Winzig (< 16 KB)"), ("small", "Klein (< 1 MB)"),
                 ("medium", "Mittel (1–128 MB)"), ("large", "Groß (128 MB–1 GB)"), ("huge", "Riesig (> 1 GB)")]
 
@@ -6729,7 +6999,8 @@ SEARCH_SIZES = [("", "Beliebige Größe"), ("empty", "Leer (0 KB)"), ("tiny", "W
 def search_filter(f):
     """Filter wie im Windows-Explorer (Änderungsdatum, Art, Größe) → Prüffunktion(pfad, ist_ordner) oder None."""
     date, kind, size = f.get("date") or "", f.get("kind") or "", f.get("size") or ""
-    if not (date or kind or size):
+    rating = int(f.get("rating") or 0)
+    if not (date or kind or size or rating):
         return None
     now = QDateTime.currentDateTime()
     day0 = QDateTime(QDate.currentDate(), QTime(0, 0)).toSecsSinceEpoch()
@@ -6751,6 +7022,8 @@ def search_filter(f):
     kinds = {"image": IMAGE_SUFFIXES, "video": VIDEO_SUFFIXES, "music": AUDIO_SUFFIXES, "doc": DOC_SUFFIXES}
 
     def test(path, is_dir):
+        if rating and (is_dir or get_rating(path) < rating):
+            return False
         if kind == "folder" and not is_dir:
             return False
         if kind and kind != "folder":
@@ -6904,7 +7177,8 @@ class ResultsPage(QWidget):
         fl.setContentsMargins(10, 0, 10, 6)
         fl.setSpacing(6)
         self.f_boxes = {}
-        for key, items in (("date", SEARCH_DATES), ("kind", SEARCH_KINDS), ("size", SEARCH_SIZES)):
+        for key, items in (("date", SEARCH_DATES), ("kind", SEARCH_KINDS), ("size", SEARCH_SIZES),
+                           ("rating", SEARCH_RATINGS)):
             c = QComboBox()
             for v, label in items:
                 c.addItem(label, v)
@@ -7163,7 +7437,8 @@ class ResultsPage(QWidget):
             self.cjob.found.connect(self.add)
             self.cjob.done.connect(self._done)
             self.cjob.start()
-        self.job = WalkJob(roots, match, hidden, parent=self, test=test)
+        tags = mode == "search" and self.ex.cfg["searchTags"] and not any(is_network(r) for r in roots)
+        self.job = WalkJob(roots, match, hidden, parent=self, test=test, tags=tags)
         self.job.found.connect(self.add)
         self.job.done.connect(self._done)
         self.job.start()
@@ -8470,6 +8745,7 @@ class OptionsDialog(QDialog):
         f.addRow("Suche:", check("searchSub", "Suche schließt Unterordner ein"))
         f.addRow("", check("searchPC", "Unter „Dieser PC“ alle Laufwerke durchsuchen"))
         f.addRow("", check("searchNetwork", "Netzlaufwerke mit durchsuchen (langsamer)"))
+        f.addRow("", check("searchTags", "Auch Schlagwörter durchsuchen (Dateien mit passendem Schlagwort finden)"))
         f.addRow("", check("searchSystem", "Unter „Dieser PC“ auch das Systemlaufwerk (/) durchsuchen"))
         f.addRow("Tabs:", check("tabDragOut", "Tab herausziehen öffnet ein eigenes Fenster"))
         f.addRow("", check("windowInProcess", "Neue Fenster im laufenden Programm öffnen (schneller)"))
@@ -11814,6 +12090,20 @@ class Explorer(QMainWindow):
         v.setMouseTracking(True)
 
     def _clicked(self, idx):
+        if idx.isValid() and idx.column() == COL_RATING and self.view() is self.details \
+                and QApplication.keyboardModifiers() == Qt.NoModifier:
+            # Sterne direkt in der Spalte setzen (Klick auf den gesetzten Stern = Bewertung löschen)
+            src = self.proxy.mapToSource(idx)
+            path = self.fs.filePath(src)
+            rect = self.details.visualRect(idx)
+            x = self.details.viewport().mapFromGlobal(QCursor.pos()).x() - rect.x()
+            fm = self.details.fontMetrics()
+            star = max(1, min(5, int(x / max(1, fm.horizontalAdvance("★"))) + 1))
+            if x <= fm.horizontalAdvance("★") * 5 + 4:
+                cur = get_rating(path)
+                self.set_rating([path], 0 if star == cur else star)
+                self.proxy.dataChanged.emit(idx, idx, [Qt.DisplayRole])
+            return
         if self.cfg["singleClick"] and QApplication.keyboardModifiers() == Qt.NoModifier:
             self.activate(idx)
 
@@ -11880,17 +12170,27 @@ class Explorer(QMainWindow):
             hdr.setSectionHidden(c, not v)
             self.cfg["extraCols"] = ",".join(str(x) for x in EXTRA_COLS if not hdr.isSectionHidden(x))
             self.save_folder_state()
-        for col in (COL_DATE, COL_TYPE, COL_SIZE, None, *EXTRA_COLS):
-            if col is None:
-                m.addSeparator()
-                continue
-            a = m.addAction(COL_LABELS[col])
+        def add(menu, col):
+            a = menu.addAction(COL_LABELS[col])
             a.setCheckable(True)
             a.setChecked(not hdr.isSectionHidden(col))
             a.toggled.connect(lambda v, c=col: toggle(c, v))
-        if not HAS_FFPROBE:
-            m.addSeparator()
-            m.addAction("Länge/Interpret brauchen ffmpeg").setEnabled(False)
+        for col in (COL_DATE, COL_TYPE, COL_SIZE):
+            add(m, col)
+        m.addSeparator()
+        for title, cols in COL_MENU:
+            sub = m.addMenu(title)
+            n_on = sum(1 for c in cols if not hdr.isSectionHidden(c))
+            if n_on:
+                sub.setTitle(f"{title}  ({n_on})")
+            for c in cols:
+                add(sub, c)
+            if title in ("Musik", "Video") and not HAS_FFPROBE:
+                sub.addSeparator()
+                sub.addAction("Braucht ffmpeg (ffprobe)").setEnabled(False)
+            if title == "Dokumente" and not shutil.which("pdfinfo"):
+                sub.addSeparator()
+                sub.addAction("PDF: braucht poppler (pdfinfo)").setEnabled(False)
         m.addSeparator()
         m.addAction("Spaltenbreite anpassen", lambda: [self.details.resizeColumnToContents(c) for c in COL_LABELS])
         m.exec(hdr.mapToGlobal(pos))
@@ -12113,6 +12413,7 @@ class Explorer(QMainWindow):
         if getattr(self, "current", None) and self.current != THIS_PC:
             self.proxy.folder_sizes = cfg["folderSizes"] and not is_network(self.current)
             self.proxy.meta_ok = cfg["netMedia"] or not is_network(self.current)
+            self.proxy.tag_search = self.cfg["searchTags"]
             self.proxy.forget_hidden()
         self.details.setUniformRowHeights(self.proxy.group == "none")
         for k, a in getattr(self, "group_actions", {}).items():
@@ -12423,6 +12724,7 @@ class Explorer(QMainWindow):
         net = is_network(path)
         self.proxy.folder_sizes = self.cfg["folderSizes"] and not net
         self.proxy.meta_ok = self.cfg["netMedia"] or not net
+        self.proxy.tag_search = self.cfg["searchTags"]
         self.meta.drop_queued()                    # Medien-Infos des alten Ordners nicht mehr abarbeiten
         self.proxy.set_root(src)
         idx = self.proxy.mapFromSource(src)
@@ -13162,7 +13464,7 @@ class Explorer(QMainWindow):
         st = {"mode": self.view_mode, "size": int(self.icon_size), "dz": int(getattr(self, "details_zoom", 0)),
               "group": self.proxy.group, "sort": [int(hdr.sortIndicatorSection()),
                                                   0 if hdr.sortIndicatorOrder() == Qt.AscendingOrder else 1],
-              "header": bytes(hdr.saveState().toBase64()).decode()}
+              "header": bytes(hdr.saveState().toBase64()).decode(), "nc": N_COLS}
         kind = getattr(self, "_folder_kind", None)
         if kind:
             st["kind"] = kind
@@ -13197,7 +13499,7 @@ class Explorer(QMainWindow):
         "documents": {"mode": "details"},
         "pictures": {"mode": "large", "size": 112},
         "videos": {"mode": "large", "size": 112},
-        "music": {"mode": "details", "cols": [COL_ARTIST, COL_LENGTH]},
+        "music": {"mode": "details", "cols": [COL_ARTIST, COL_ALBUM, COL_TRACK, COL_LENGTH]},
     }
 
     def folder_kind(self, path):
@@ -13290,6 +13592,11 @@ class Explorer(QMainWindow):
                     hdr.restoreState(QByteArray.fromBase64(st["header"].encode()))
                 except Exception:  # noqa: BLE001
                     pass
+                # gespeichert vor 1.3.44 (8 Spalten): die neuen Spalten wären sonst alle sichtbar
+                for c in range(int(st.get("nc", OLD_N_COLS)), N_COLS):
+                    if not st.get("cols") or c not in st["cols"]:
+                        hdr.setSectionHidden(c, True)
+                        hdr.resizeSection(c, 130)
             elif getattr(self, "_global_header", None) is not None:
                 hdr.restoreState(self._global_header)
             if st.get("cols"):
@@ -15191,6 +15498,7 @@ class Explorer(QMainWindow):
             except OSError:
                 pass
         self.update_preview()
+        self._refresh_cols()
 
     def edit_tags(self, paths):
         from PySide6.QtWidgets import QInputDialog
@@ -15210,6 +15518,15 @@ class Explorer(QMainWindow):
                     neo_warning(self, APP_NAME, f"Schlagwörter nicht möglich:\n\n{e}")
                     return
         self.update_preview()
+        self._refresh_cols()
+
+    def _refresh_cols(self):
+        """Bewertung/Schlagwörter neu zeichnen (werden direkt gelesen, kein Zwischenspeicher)."""
+        try:
+            self.details.viewport().update()
+            self.view().viewport().update()
+        except (RuntimeError, AttributeError):
+            pass
 
     def compare_files(self, a, b):
         for tool in ("kompare", "meld", "kdiff3"):
