@@ -56,7 +56,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 from PySide6.QtCore import (QByteArray, QDate, QDateTime, QFileSystemWatcher, QPoint, QPointF, QRect, QRectF, QCollator, QDir, QEvent, QFileInfo, QItemSelection, QItemSelectionModel, QLocale, QMimeData,
-                            QMimeDatabase, QModelIndex, QPersistentModelIndex, QObject, QRunnable, QSettings, QSize, QProcess, QSortFilterProxyModel, QTime, QTimeZone,
+                            QMimeDatabase, QModelIndex, QPersistentModelIndex, QObject, QRunnable, QSettings, QSize, QProcess, QProcessEnvironment, QSortFilterProxyModel, QTime, QTimeZone,
                             QStandardPaths, QStorageInfo, Qt, QThread, QThreadPool, QTimer, QUrl, Signal)
 from PySide6.QtGui import (QAbstractFileIconProvider, QColor, QDesktopServices, QGuiApplication, QIcon, QImage,
                            QCursor, QDrag, QWindow, QFont, QFontMetrics, QMouseEvent, QImageReader, QKeySequence, QPainter, QPalette, QPen, QPixmap, QShortcut,
@@ -70,7 +70,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QColo
 
 APP_NAME = "Neo Explorer"
 APP_ID = "neoexplorer"
-VERSION = "1.3.41"
+VERSION = "1.3.42"
 
 LOCALE = QLocale(QLocale.German, QLocale.Germany)
 MIME_DB = QMimeDatabase()
@@ -412,6 +412,9 @@ DEFAULTS = {
     "savedSearches": "[]",      # gespeicherte Suchen (JSON)
     "ownProperties": True,      # eigenes Eigenschaften-Fenster statt KDE-Dialog        # Bereich „Server“ in der Navigation (Server-Manager)
     "showUnmounted": True,      # Dieser PC: nicht eingehängte Partitionen zeigen (per Klick einhängen)
+    "sidebarUnmounted": True,   # Navigation: nicht eingehängte Laufwerke zeigen (Aufklappen hängt ein)
+    "autoMount": True,          # Wechselmedien (USB, SD, CD) beim Einstecken automatisch einhängen
+    "plugAction": "notify",     # beim Einstecken: "none" / "notify" (Hinweis mit Öffnen) / "open" (Tab öffnen)
     "servers": "[]",            # Server-Manager: Liste als JSON (Passwörter liegen in KWallet)
     "showTrash": True,
     "singleClick": False,
@@ -5484,6 +5487,7 @@ ACTION_ROLE = Qt.UserRole + 4
 HEADER_ROLE = Qt.UserRole + 5
 TREE_ROLE = Qt.UserRole + 6     # Ordnerbaum in der Navigation (Start, Laufwerke und ihre Unterordner)
 DUMMY_ROLE = Qt.UserRole + 7    # Platzhalter, damit ein noch nicht geladener Ordner aufklappbar ist
+DEV_ROLE = Qt.UserRole + 33     # nicht eingehängtes Laufwerk in der Navigation (/dev/…)
 LOADED_ROLE = Qt.UserRole + 8
 NET_BUSY_ROLE = Qt.UserRole + 9  # Netzwerkort wird gerade für den Ordnerbaum verbunden
 
@@ -8057,6 +8061,10 @@ class OptionsDialog(QDialog):
         w, f = page()
         f.addRow("", check("pcFolders", "Persönliche Ordner über den Laufwerken anzeigen"))
         f.addRow("", check("showUnmounted", "Nicht eingehängte Partitionen zeigen (per Klick einhängen)"))
+        f.addRow("", check("sidebarUnmounted", "Nicht eingehängte Laufwerke auch in der Navigation (Aufklappen hängt ein)"))
+        f.addRow("", check("autoMount", "Wechselmedien (USB-Stick, SD-Karte, CD) beim Einstecken automatisch einhängen"))
+        f.addRow("Beim Einstecken:", combo("plugAction", [("notify", "Hinweis mit „Öffnen“ zeigen"),
+                                                          ("open", "Gleich in neuem Tab öffnen"), ("none", "Nichts tun")]))
         f.addRow("Speicherbalken – Höhe:", slider("barHeight", 4, 20))
         f.addRow("Eckenradius:", slider("barRadius", 0, 10))
         f.addRow("Farbe:", combo("barColor", [("silver", "Silber (Neo11)"), ("accent", "Akzentfarbe"),
@@ -8703,6 +8711,181 @@ def is_hotplug(dev):
         return r.stdout.strip() == "1"
     except (OSError, subprocess.SubprocessError):
         return False
+
+
+class DriveWatcher(QObject):
+    """Merkt, wenn Laufwerke eingesteckt/abgezogen oder ein-/ausgehängt werden – egal von wem (Neo Explorer,
+    Plasma-Gerätemelder, Dolphin, fstab). Liest dafür jede Sekunde /proc/partitions und /proc/self/mountinfo
+    (winzige Dateien, kein Prozessaufruf). Hängt neue Wechselmedien auf Wunsch selbst ein (wie Windows)."""
+    changed = Signal()
+    _inst = None
+
+    @classmethod
+    def get(cls):
+        if cls._inst is None:
+            cls._inst = DriveWatcher(QApplication.instance())
+        return cls._inst
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.parts = self._partitions()
+        self.mounts = self._mountinfo()
+        self.procs = []
+        self.pending = QTimer(self)
+        self.pending.setSingleShot(True)
+        self.pending.setInterval(300)
+        self.pending.timeout.connect(self.changed)
+        self.timer = QTimer(self)
+        self.timer.setInterval(1000)
+        self.timer.timeout.connect(self.poll)
+        self.timer.start()
+
+    @staticmethod
+    def _partitions():
+        try:
+            with open("/proc/partitions") as f:
+                return {ln.split()[-1] for ln in f.read().splitlines()[2:] if ln.split()}
+        except OSError:
+            return set()
+
+    @staticmethod
+    def _mountinfo():
+        try:
+            with open("/proc/self/mountinfo") as f:
+                return f.read()
+        except OSError:
+            return ""
+
+    def poll(self):
+        parts, mounts = self._partitions(), self._mountinfo()
+        added = parts - self.parts
+        if parts != self.parts or mounts != self.mounts:
+            self.parts, self.mounts = parts, mounts
+            self.pending.start()
+        if added:
+            # udev braucht einen Moment, bis Dateisystem/Bezeichnung bekannt sind
+            QTimer.singleShot(1200, lambda a=sorted(added): self._new_devices(a))
+
+    def _new_devices(self, names):
+        cfg = Config()
+        try:
+            r = subprocess.run(["lsblk", "-J", "-b", "-o", "NAME,PATH,LABEL,FSTYPE,SIZE,MOUNTPOINTS,TYPE,HOTPLUG,RM"]
+                               + [f"/dev/{n}" for n in names], capture_output=True, text=True, timeout=5)
+            data = json.loads(r.stdout or "{}")
+        except (OSError, subprocess.SubprocessError, ValueError):
+            return
+        found = []
+
+        def walk(devs):
+            for d in devs or []:
+                if d.get("children"):
+                    walk(d["children"])
+                    continue
+                fs = (d.get("fstype") or "").lower()
+                if fs not in MOUNTABLE_FS or not (d.get("hotplug") or d.get("rm")):
+                    continue
+                if d.get("name") not in names or any(mp for mp in (d.get("mountpoints") or []) if mp):
+                    continue
+                found.append(d)
+        walk(data.get("blockdevices"))
+        for d in found:
+            name = d.get("label") or f"{human_size(int(d.get('size') or 0))}-Laufwerk"
+            if cfg["autoMount"] and shutil.which("udisksctl"):
+                self._mount(d["path"], name, cfg["plugAction"])
+            elif cfg["plugAction"] != "none":
+                w = self.target()
+                if w:
+                    w.show_drive_toast(name, None, d["path"])
+
+    def _mount(self, dev, name, action):
+        p = QProcess(self)
+        env = QProcessEnvironment.systemEnvironment()
+        env.insert("LC_ALL", "C")
+        p.setProcessEnvironment(env)
+        self.procs.append(p)
+
+        def fin(*_):
+            out = bytes(p.readAllStandardOutput()).decode(errors="replace")
+            err = bytes(p.readAllStandardError()).decode(errors="replace")
+            if p in self.procs:
+                self.procs.remove(p)
+            path = udisks_mountpoint(out) or device_mountpoint(dev)
+            self.pending.start()
+            if action == "none":
+                return
+            w = self.target()
+            if not w:
+                return
+            if path and action == "open":
+                w.add_tab(path)
+            else:
+                w.show_drive_toast(name, path, dev, err.strip() if not path else "")
+        p.finished.connect(fin)
+        p.start("udisksctl", ["mount", "-b", dev, "--no-user-interaction"])
+
+    @staticmethod
+    def target():
+        """Fenster für Hinweise: das aktive, sonst das zuletzt sichtbare."""
+        aw = QApplication.activeWindow()
+        if isinstance(aw, Explorer) and aw.isVisible():
+            return aw
+        vis = [w for w in explorers() if w.isVisible()]
+        return vis[-1] if vis else None
+
+
+class DriveToast(QFrame):
+    """Kleiner Hinweis unten rechts im Fenster (z. B. „USB-Stick eingesteckt – Öffnen“)."""
+
+    def __init__(self, win, text, sub, buttons):
+        super().__init__(win)
+        self.setObjectName("drivetoast")
+        c = getattr(win, "pane_colors", DARK)
+        self.setStyleSheet(f"#drivetoast {{ background: {c.get('menuBg', '#2b2f36')}; border: 1px solid "
+                           f"{c.get('border', '#4a505a')}; border-radius: 8px; }} #drivetoast QLabel {{ background: transparent; }}")
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(14, 10, 8, 10)
+        lay.setSpacing(10)
+        ic = QLabel()
+        ic.setPixmap(theme_icon("drive-removable-media-usb", "drive-removable-media", "drive-harddisk").pixmap(32, 32))
+        lay.addWidget(ic)
+        tx = QVBoxLayout()
+        tx.setSpacing(1)
+        t = QLabel(f"<b>{_html.escape(text)}</b>")
+        tx.addWidget(t)
+        if sub:
+            d = QLabel(_html.escape(sub))
+            d.setStyleSheet(f"color: {c.get('textDim', '#9aa0a8')};")
+            tx.addWidget(d)
+        lay.addLayout(tx, 1)
+        for label, fn in buttons:
+            b = QPushButton(label)
+            b.clicked.connect(lambda _=False, fn=fn: (fn(), self.close()))
+            lay.addWidget(b)
+        x = QToolButton()
+        x.setText("✕")
+        x.setAutoRaise(True)
+        x.clicked.connect(self.close)
+        lay.addWidget(x)
+        self.setAttribute(Qt.WA_DeleteOnClose)
+        self.adjustSize()
+        self.place()
+        self.show()
+        self.raise_()
+        QTimer.singleShot(9000, self._fade)
+
+    def place(self):
+        w = self.parentWidget()
+        self.resize(max(360, self.sizeHint().width()), self.sizeHint().height())
+        self.move(w.width() - self.width() - 18, w.height() - self.height() - 46)
+
+    def _fade(self):
+        try:
+            if self.underMouse():
+                QTimer.singleShot(3000, self._fade)
+                return
+            self.close()
+        except RuntimeError:
+            pass
 
 
 def _fz_remote_dir(text):
@@ -10417,6 +10600,7 @@ class Explorer(QMainWindow):
         self.engine.status.connect(self._copy_status)
         self.engine.finished.connect(lambda: QTimer.singleShot(100, self._copy_idle))
         self.mounts = []
+        DriveWatcher.get().changed.connect(self._drives_changed)
         self.tab_states, self.next_tab = {}, 1
         self.closed_tabs = []
         self.search_filters = {}
@@ -11003,6 +11187,11 @@ class Explorer(QMainWindow):
         job.start()
 
     def _load_tree_children(self, item):
+        if item.data(0, ACTION_ROLE) == "mount":
+            # Aufklappen eines nicht eingehängten Laufwerks: einhängen, danach baut sich die Navigation neu auf
+            QTimer.singleShot(0, lambda: item.setExpanded(False))
+            self.mount_device(item.data(0, DEV_ROLE), None, expand=True)
+            return
         if item.data(0, NET_ROLE) and not item.data(0, TREE_ROLE):
             self._expand_network(item)
             return
@@ -11111,6 +11300,10 @@ class Explorer(QMainWindow):
         first = not getattr(self, "_sidebar_built", False)
         self._sidebar_built = True
         expanded = self._sidebar_expanded() if not first else set()
+        after = getattr(self, "_expand_after_mount", None)
+        if after:                                   # eben über die Navigation eingehängt → gleich aufgeklappt zeigen
+            expanded.add(("path", after))
+            self._expand_after_mount = None
         collapsed = {sb.topLevelItem(i).text(0) for i in range(sb.topLevelItemCount())
                      if sb.topLevelItem(i).data(0, HEADER_ROLE) and not sb.topLevelItem(i).isExpanded()}
         sb.clear()
@@ -11177,6 +11370,17 @@ class Explorer(QMainWindow):
                         "drive-removable-media|drive-harddisk" if rp.startswith(("/run/media", "/media")) else "drive-harddisk")
                 self._tree_root(self._sidebar_item(pc, name, rp, icon,
                                    f"{rp}\n{human_size(st.bytesFree())} frei von {human_size(st.bytesTotal())}"))
+            if cfg["sidebarUnmounted"]:
+                # nicht eingehängte Laufwerke: blass, Aufklappen/Anklicken hängt ein
+                dim = QColor(getattr(self, "pane_colors", DARK)["textDim"])
+                for d in unmounted_partitions():
+                    it = self._sidebar_item(pc, d["name"], None, d["icon"],
+                                            f"{d['dev']} · {human_size(d['total'])} · {d['fs']}\nNicht eingehängt – "
+                                            f"Anklicken oder Aufklappen hängt es ein")
+                    it.setData(0, DEV_ROLE, d["dev"])
+                    it.setData(0, ACTION_ROLE, "mount")
+                    it.setForeground(0, dim)
+                    self._net_dummy(it)
         if cfg["showNetwork"]:
             self._sidebar_spacer()
             netroot = self._sidebar_header("Netzwerk", "network-workgroup|network-wired|folder-network")
@@ -11266,6 +11470,9 @@ class Explorer(QMainWindow):
         if item.data(0, ACTION_ROLE) == "add-net":
             self.add_network_place()
             return
+        if item.data(0, ACTION_ROLE) == "mount":
+            self.mount_device(item.data(0, DEV_ROLE), False, expand=True)
+            return
         if item.data(0, ACTION_ROLE) == "servers":
             self.show_servers()
             return
@@ -11300,6 +11507,16 @@ class Explorer(QMainWindow):
         m = QMenu(self)
         url = item.data(0, NET_ROLE)
         path = item.data(0, Qt.UserRole)
+        if item.data(0, ACTION_ROLE) == "mount":
+            dev = item.data(0, DEV_ROLE)
+            m.addAction(theme_icon("media-mount", "drive-harddisk"), "Einhängen und öffnen",
+                        lambda: self.mount_device(dev, False, expand=True))
+            m.addAction(theme_icon("tab-new"), "Einhängen und in neuem Tab öffnen",
+                        lambda: self.mount_device(dev, True, expand=True))
+            m.addAction(theme_icon("media-mount", "drive-harddisk"), "Nur einhängen",
+                        lambda: self.mount_device(dev, None))
+            m.exec(self.sidebar.viewport().mapToGlobal(pos))
+            return
         if item.data(0, ACTION_ROLE) == "saved-search":
             nm = item.data(0, SEARCH_ROLE)
             entry = next((x for x in self.saved_searches() if x["name"] == nm), None)
@@ -12497,8 +12714,9 @@ class Explorer(QMainWindow):
         job.done.connect(fin)
         job.start()
 
-    def mount_device(self, dev, new_tab=False):
-        """Partition einhängen; new_tab None = nur einhängen, sonst öffnen (im Tab oder hier)."""
+    def mount_device(self, dev, new_tab=False, expand=False):
+        """Partition einhängen; new_tab None = nur einhängen, sonst öffnen (im Tab oder hier).
+        expand: danach in der Navigation aufgeklappt zeigen."""
         def done(rc, out, err):
             path = udisks_mountpoint(out)
             if not path and (rc == 0 or "alreadymounted" in (err or "").lower().replace(" ", "")):
@@ -12508,6 +12726,8 @@ class Explorer(QMainWindow):
                 neo_warning(self, APP_NAME, f"„{dev}“ ließ sich nicht einhängen.\n\n{(err or out).strip()}")
                 return
             self.status.setText(f"Eingehängt: {path or dev}")
+            if expand and path:
+                self._expand_after_mount = path
             self.refresh_drives()
             if path and new_tab is not None and os.path.isdir(path):
                 (self.add_tab if new_tab else self.navigate)(path)
@@ -12553,6 +12773,42 @@ class Explorer(QMainWindow):
 
     def refresh_drives(self):
         QTimer.singleShot(300, lambda: (self.fill_sidebar(), self.drives.fill() if self.current == THIS_PC else None))
+
+    def _drives_changed(self):
+        """Laufwerk eingesteckt/abgezogen/ein- oder ausgehängt (DriveWatcher) – Ansichten nachziehen."""
+        try:
+            if not self.isVisible():
+                self._drives_dirty = True
+                return
+            cur = self.current
+            if (cur and cur not in VIRTUAL and cur != THIS_PC and cur.startswith("/")
+                    and not os.path.isdir(cur)):
+                # Laufwerk ist weg, während man darin war → zurück zu „Dieser PC“ (wie Windows)
+                self.navigate(THIS_PC)
+            self.fill_sidebar()
+            if self.current == THIS_PC:
+                self.drives.fill(self.search.text() if hasattr(self, "search") else "")
+            self.update_status()
+        except RuntimeError:
+            pass
+
+    def show_drive_toast(self, name, path, dev, error=""):
+        old = getattr(self, "_toast", None)
+        try:
+            if old is not None:
+                old.close()
+        except RuntimeError:
+            pass
+        if path:
+            btns = [("Öffnen", lambda: self.navigate(path)), ("Neuer Tab", lambda: self.add_tab(path))]
+            sub = f"Eingehängt unter {path}"
+        elif error:
+            btns = [("Einhängen", lambda: self.mount_device(dev, False))]
+            sub = f"Konnte nicht automatisch eingehängt werden: {error.splitlines()[-1][:80]}"
+        else:
+            btns = [("Einhängen und öffnen", lambda: self.mount_device(dev, False))]
+            sub = "Nicht eingehängt"
+        self._toast = DriveToast(self, f"„{name}“ eingesteckt", sub, btns)
 
     # ── Server (wie FileZilla-Servermanager) ──
     def servers(self):
@@ -14969,6 +15225,9 @@ class Explorer(QMainWindow):
         if self.glass and self.cfg["glassBlur"]:
             self._blur_key = None
             QTimer.singleShot(0, self._apply_blur_region)
+        if getattr(self, "_drives_dirty", False):         # im Hintergrund geparkt, während sich Laufwerke änderten
+            self._drives_dirty = False
+            QTimer.singleShot(0, self._drives_changed)
 
     def _apply_blur_region(self):
         radius = 0 if (self.isMaximized() or self.isFullScreen()) else self.corner
@@ -14979,6 +15238,12 @@ class Explorer(QMainWindow):
         set_kde_blur(self, True, radius)
 
     def resizeEvent(self, e):
+        t = getattr(self, "_toast", None)
+        try:
+            if t is not None and t.isVisible():
+                t.place()
+        except RuntimeError:
+            pass
         super().resizeEvent(e)
         if not (self.glass and self.cfg["glassBlur"]):
             return
