@@ -27,6 +27,7 @@ Written in Python with PySide6 (Qt 6), German interface.
 - 1.3.16: dropping onto folders works again in the icon views; dragging also starts from anywhere on a selected row/tile
 - 1.3.17: moving files/folders into a folder within the same window works (drop handled by Neo Explorer itself)
 - 1.3.18: much faster start (video player loaded only when needed, folder sizes counted after the window is up, icon theme index cached) and an optional background mode – new windows open instantly, also from „Show in folder“ (Options ▸ Behaviour)
+- 1.3.50: a rubber band drawn right after dropping works again (an old safety pause of 0.3 s swallowed it)
 - 1.3.49: the rubber band always uses the active highlight colour (after a drag the window briefly counts as inactive and the faded colour made it invisible)
 - 1.3.48: the rubber band is drawn on a fresh layer after a drag (was invisible the first time under Wayland)
 - 1.3.47: after dragging and dropping, the first rubber band works again (the lost mouse release is handed to Qt)
@@ -165,6 +166,7 @@ Ein Dateimanager für KDE Plasma, der aussieht und sich bedient wie der Explorer
 - 1.3.16: Ablegen auf Ordner geht in den Symbolansichten wieder; Ziehen startet auch von jeder Stelle einer markierten Zeile/Kachel
 - 1.3.17: Verschieben in einen Ordner im selben Fenster klappt (Ablegen erledigt Neo Explorer selbst)
 - 1.3.18: deutlich schnellerer Start (Video-Wiedergabe erst bei Bedarf, Ordnergrößen nach dem Fensteraufbau, Symbolpaket-Verzeichnis zwischengespeichert) und Hintergrund-Bereitschaft – neue Fenster öffnen sofort, auch über „In Ordner anzeigen“ (Optionen ▸ Verhalten)
+- 1.3.50: Auswahlrahmen direkt nach dem Ablegen klappt (eine alte Sperre von 0,3 s verschluckte ihn)
 - 1.3.49: Auswahlrahmen immer in der aktiven Markierungsfarbe (nach dem Ziehen gilt das Fenster kurz als inaktiv, die blasse Farbe machte ihn unsichtbar)
 - 1.3.48: Auswahlrahmen nach dem Ziehen auf frischer Ebene (war unter Wayland beim ersten Mal unsichtbar)
 - 1.3.47: nach Ziehen und Ablegen klappt der erste Auswahlrahmen wieder (verlorenes Loslassen wird an Qt nachgereicht)

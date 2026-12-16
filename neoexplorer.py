@@ -70,7 +70,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QColo
 
 APP_NAME = "Neo Explorer"
 APP_ID = "neoexplorer"
-VERSION = "1.3.49"
+VERSION = "1.3.50"
 
 LOCALE = QLocale(QLocale.German, QLocale.Germany)
 MIME_DB = QMimeDatabase()
@@ -2345,6 +2345,7 @@ class GhostPress(QObject):
     echten Loslassen bzw. einer Bewegung ohne Taste."""
     _inst = None
     drags = 0                    # Zähler: wie oft schon gezogen wurde (langsamer Umbenennen-Klick prüft ihn)
+    fixed = False                # nach dem letzten Ziehen hat das Nachreichen des Loslassens geklappt
 
     @classmethod
     def install(cls):
@@ -2390,6 +2391,7 @@ class GhostPress(QObject):
                     print(f"[rahmen] Loslassen nachreichen ging nicht: {e}", flush=True)
         if BAND_DEBUG:
             print(f"[rahmen] nach dem Ziehen: Taste laut Qt {'noch unten → Geist-Modus' if stale else 'los'}", flush=True)
+        cls.fixed = not stale
         if stale:
             g.ghost = g.sticky = g.down = True
         else:
@@ -2673,7 +2675,10 @@ class RubberBand(QObject):
                         self._swallow = True
                         return True
             self.start = (pos + self._offset()) if self._can_start(pos) and not ev.modifiers() & Qt.ShiftModifier else None
-            if self.start is not None and time.monotonic() - getattr(self, "_reset_at", 0) < 0.3:
+            if (self.start is not None and time.monotonic() - getattr(self, "_reset_at", 0) < 0.3
+                    and not GhostPress.fixed):
+                # (seit 1.3.50 nur noch, wenn das Nachreichen des Loslassens nicht geklappt hat – sonst ist das
+                # Drücken echt: wer gleich nach dem Ablegen einen Rahmen zieht, bekam sonst Qts Markieren ohne Rahmen)
                 # Drücken direkt nach dem Ablegen einer Datei: unter Wayland kann das ein Nachzügler des Ziehens
                 # sein – daraus keinen Rahmen machen
                 if BAND_DEBUG:
