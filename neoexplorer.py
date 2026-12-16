@@ -70,7 +70,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QColo
 
 APP_NAME = "Neo Explorer"
 APP_ID = "neoexplorer"
-VERSION = "1.3.44"
+VERSION = "1.3.45"
 
 LOCALE = QLocale(QLocale.German, QLocale.Germany)
 MIME_DB = QMimeDatabase()
@@ -6263,9 +6263,10 @@ class SidebarDelegate(QStyledItemDelegate):
     def paint(self, painter, option, index):
         cut = getattr(self.win, "cut_paths", None)
         path = index.data(Qt.UserRole) if cut else None
-        if isinstance(path, str) and os.path.abspath(path) in cut:
+        # nicht eingehängte Laufwerke blass (Textfarbe allein greift nicht – das Stylesheet überschreibt sie)
+        if index.data(DEV_ROLE) or (isinstance(path, str) and os.path.abspath(path) in cut):
             painter.save()
-            painter.setOpacity(0.45)
+            painter.setOpacity(0.5 if index.data(DEV_ROLE) else 0.45)
             try:
                 self._paint(painter, option, index)
             finally:
@@ -6283,7 +6284,7 @@ class SidebarDelegate(QStyledItemDelegate):
                 painter.restore()
             return
         depth = item_depth(index)
-        if index.data(TREE_ROLE) or index.data(NET_ROLE):
+        if index.data(TREE_ROLE) or index.data(NET_ROLE) or index.data(DEV_ROLE):
             # Baum wie im Windows-Explorer: Pfeil links, Einrückung je Ebene (Netzwerkorte schon vor dem Einhängen)
             full = QRect(option.rect)
             option = QStyleOptionViewItem(option)
