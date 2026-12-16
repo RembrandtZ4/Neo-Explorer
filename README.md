@@ -27,6 +27,7 @@ Written in Python with PySide6 (Qt 6), German interface.
 - 1.3.16: dropping onto folders works again in the icon views; dragging also starts from anywhere on a selected row/tile
 - 1.3.17: moving files/folders into a folder within the same window works (drop handled by Neo Explorer itself)
 - 1.3.18: much faster start (video player loaded only when needed, folder sizes counted after the window is up, icon theme index cached) and an optional background mode – new windows open instantly, also from „Show in folder“ (Options ▸ Behaviour)
+- 1.3.47: after dragging and dropping, the first rubber band works again (the lost mouse release is handed to Qt)
 - 1.3.46: unmounted drives get their own collapsible section „Nicht eingehängt“ in the navigation (state is remembered)
 - 1.3.45: unmounted drives in the navigation are really shown faded now, with an expand arrow
 - 1.3.44: 21 more columns for the details view (rating with clickable stars, tags, last access, extension, location, owner, permissions, items; date taken, camera, DPI; title, album, year, genre, track, bitrate; frame rate, codec; pages, author), grouped in the column menu; search also finds files by their tags, filter „rating ★★★ and up“
@@ -162,6 +163,7 @@ Ein Dateimanager für KDE Plasma, der aussieht und sich bedient wie der Explorer
 - 1.3.16: Ablegen auf Ordner geht in den Symbolansichten wieder; Ziehen startet auch von jeder Stelle einer markierten Zeile/Kachel
 - 1.3.17: Verschieben in einen Ordner im selben Fenster klappt (Ablegen erledigt Neo Explorer selbst)
 - 1.3.18: deutlich schnellerer Start (Video-Wiedergabe erst bei Bedarf, Ordnergrößen nach dem Fensteraufbau, Symbolpaket-Verzeichnis zwischengespeichert) und Hintergrund-Bereitschaft – neue Fenster öffnen sofort, auch über „In Ordner anzeigen“ (Optionen ▸ Verhalten)
+- 1.3.47: nach Ziehen und Ablegen klappt der erste Auswahlrahmen wieder (verlorenes Loslassen wird an Qt nachgereicht)
 - 1.3.46: nicht eingehängte Laufwerke im eigenen aufklappbaren Bereich „Nicht eingehängt“ in der Navigation (Zustand wird gemerkt)
 - 1.3.45: nicht eingehängte Laufwerke in der Navigation jetzt wirklich blass und mit Aufklapp-Pfeil
 - 1.3.44: 21 weitere Spalten für die Detailansicht (Bewertung mit anklickbaren Sternen, Schlagwörter, letzter Zugriff, Dateiendung, Ort, Besitzer, Rechte, Elemente; Aufnahmedatum, Kamera, DPI; Titel, Album, Jahr, Genre, Nr., Bitrate; Bildrate, Format; Seiten, Autor), im Spaltenmenü gruppiert; Suche findet Dateien auch über Schlagwörter, Filter „Bewertung ab ★★★“

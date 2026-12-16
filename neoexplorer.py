@@ -70,7 +70,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QColo
 
 APP_NAME = "Neo Explorer"
 APP_ID = "neoexplorer"
-VERSION = "1.3.46"
+VERSION = "1.3.47"
 
 LOCALE = QLocale(QLocale.German, QLocale.Germany)
 MIME_DB = QMimeDatabase()
@@ -2313,6 +2313,7 @@ class SlowRename(QObject):
                     and self._on_name(idx, pos):
                 self.index = QPersistentModelIndex(idx.siblingAtColumn(COL_NAME))
                 self.press = pos
+                self.drags = GhostPress.drags
                 self.timer.start(QApplication.doubleClickInterval() + 60)
         elif t == QEvent.MouseMove and self.index is not None and ev.buttons():
             if (ev.position().toPoint() - self.press).manhattanLength() >= QApplication.startDragDistance():
@@ -2323,6 +2324,8 @@ class SlowRename(QObject):
         idx = self.index
         self.index = None
         if idx is None or not idx.isValid() or QApplication.mouseButtons() != Qt.NoButton:
+            return
+        if getattr(self, "drags", GhostPress.drags) != GhostPress.drags:    # dazwischen wurde gezogen
             return
         if self.view.state() == QAbstractItemView.EditingState:
             return
@@ -2339,6 +2342,7 @@ class GhostPress(QObject):
     Regel: zwei Mal „gedrückt“ ohne „losgelassen“ dazwischen → das zweite ist ein Geist, bis zum nächsten
     echten Loslassen bzw. einer Bewegung ohne Taste."""
     _inst = None
+    drags = 0                    # Zähler: wie oft schon gezogen wurde (langsamer Umbenennen-Klick prüft ihn)
 
     @classmethod
     def install(cls):
@@ -2352,18 +2356,42 @@ class GhostPress(QObject):
         self.down = False
         self.ghost = False
         self.sticky = False         # nach einem Ziehen gesetzt: nur ein echtes Loslassen hebt es auf
+        self.synthetic = False      # gerade nachgereichtes Loslassen (nach dem Ziehen)
 
     @classmethod
     def after_drag(cls):
         """Nach QDrag.exec: Meldet Qt die linke Taste noch als gedrückt, ging das Loslassen verloren."""
         g = cls.install()
+        cls.drags += 1
         if g is None:
             return
         stale = bool(QGuiApplication.mouseButtons() & Qt.LeftButton)
+        if stale:
+            # Wayland hat das Loslassen beim Ziehen verschluckt – Qt den richtigen Zustand selbst beibringen:
+            # ein Loslassen über QTest läuft durch die normale Ereigniskette (QWindowSystemInterface) und setzt
+            # QGuiApplication.mouseButtons und den Gedrückt-Zustand der Liste zurück
+            try:
+                from PySide6.QtTest import QTest
+                win = QGuiApplication.topLevelAt(QCursor.pos()) or QGuiApplication.focusWindow()
+                if win is not None:
+                    g.synthetic = True
+                    try:
+                        QTest.mouseRelease(win, Qt.LeftButton, Qt.NoModifier, win.mapFromGlobal(QCursor.pos()))
+                    finally:
+                        g.synthetic = False
+                    stale = bool(QGuiApplication.mouseButtons() & Qt.LeftButton)
+                    if BAND_DEBUG:
+                        print(f"[rahmen] nach dem Ziehen: Loslassen nachgereicht → Taste laut Qt jetzt "
+                              f"{'immer noch unten' if stale else 'los'}", flush=True)
+            except Exception as e:  # noqa: BLE001
+                if BAND_DEBUG:
+                    print(f"[rahmen] Loslassen nachreichen ging nicht: {e}", flush=True)
         if BAND_DEBUG:
             print(f"[rahmen] nach dem Ziehen: Taste laut Qt {'noch unten → Geist-Modus' if stale else 'los'}", flush=True)
         if stale:
             g.ghost = g.sticky = g.down = True
+        else:
+            g.ghost = g.sticky = g.down = False
 
     def eventFilter(self, obj, ev):
         t = ev.type()
@@ -2390,7 +2418,7 @@ class GhostPress(QObject):
 
 def ghost_active():
     g = GhostPress._inst
-    return g is not None and g.ghost
+    return g is not None and (g.ghost or g.synthetic)
 
 
 class RubberBand(QObject):
@@ -12098,6 +12126,9 @@ class Explorer(QMainWindow):
         v.setMouseTracking(True)
 
     def _clicked(self, idx):
+        g = GhostPress._inst
+        if g is not None and g.synthetic:           # nachgereichtes Loslassen nach dem Ziehen – kein Klick
+            return
         if idx.isValid() and idx.column() == COL_RATING and self.view() is self.details \
                 and QApplication.keyboardModifiers() == Qt.NoModifier:
             # Sterne direkt in der Spalte setzen (Klick auf den gesetzten Stern = Bewertung löschen)
