@@ -70,7 +70,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QColo
 
 APP_NAME = "Neo Explorer"
 APP_ID = "neoexplorer"
-VERSION = "1.3.48"
+VERSION = "1.3.49"
 
 LOCALE = QLocale(QLocale.German, QLocale.Germany)
 MIME_DB = QMimeDatabase()
@@ -1927,7 +1927,9 @@ class _BandOverlay(QWidget):
         self.hide()
 
     def paintEvent(self, _e):
-        c = self.palette().color(QPalette.Highlight)
+        # immer die Farbe der aktiven Fenstergruppe: nach dem Ziehen gilt das Fenster unter Wayland kurz als
+        # inaktiv – die inaktive Markierungsfarbe ist im Neo11-Farbschema so blass, dass der Rahmen verschwand
+        c = self.palette().color(QPalette.Active, QPalette.Highlight)
         p = QPainter(self)
         fill = QColor(c)
         fill.setAlpha(55)
