@@ -71,7 +71,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QColo
 
 APP_NAME = "Neo Explorer"
 APP_ID = "neoexplorer"
-VERSION = "1.3.51"
+VERSION = "1.3.52"
 
 LOCALE = QLocale(QLocale.German, QLocale.Germany)
 MIME_DB = QMimeDatabase()
@@ -2337,6 +2337,7 @@ class SlowRename(QObject):
 
 
 BAND_DEBUG = bool(os.environ.get("NEO_DEBUG_RAHMEN"))
+COPY_DEBUG = bool(os.environ.get("NEO_DEBUG_KOPIEREN"))
 
 
 class GhostPress(QObject):
@@ -4910,9 +4911,15 @@ class CopyEngine(QThread):
                 or is_network(os.path.dirname(sp))
             # ohne Prüfen: der Kernel kopiert (wie cp); mit Prüfen bleibt es beim eigenen Lesen, weil die
             # Prüfsumme der Quelle dabei gleich mitläuft (sonst müsste die Quelle ein zweites Mal gelesen werden)
+            t0 = time.monotonic()
             done = (not net) and h is None and self._copy_kernel(sp, dp, size, False)
             if not done:
+                self._how = "Netz" if net else ("eigenes Lesen (Prüfen an)" if h is not None else "eigenes Lesen")
                 h = self._copy_stream(sp, dp, size, h)
+            if COPY_DEBUG:
+                dt = max(0.001, time.monotonic() - t0)
+                print(f"[kopieren] {os.path.basename(sp)}: {human_size(size)} in {dt:.2f} s = "
+                      f"{size / dt / 1e6:.0f} MB/s über {self._how}", flush=True)
             copy_meta(sp, dp, res)
         s["files_done"] += 1
         if h is None and self.verify:              # „Prüfen“ erst während dieser Datei eingeschaltet
@@ -4942,6 +4949,7 @@ class CopyEngine(QThread):
         s = self._snap
         step = 64 * 1024 * 1024
         mode = "range" if hasattr(os, "copy_file_range") else "sendfile"
+        self._how = "copy_file_range"
         with open(sp, "rb") as fi, open(dp, "wb") as fo:
             fdi, fdo = fi.fileno(), fo.fileno()
             try:
@@ -4965,6 +4973,7 @@ class CopyEngine(QThread):
                                                 errno.ENOTSUP, errno.EBADF):
                         if mode == "range":            # z. B. zwischen verschiedenen Dateisystemen → sendfile
                             mode = "sendfile"
+                            self._how = f"sendfile (copy_file_range: {errno.errorcode.get(e.errno, e.errno)})"
                             continue
                         return False                   # auch sendfile geht nicht → normal kopieren
                     raise
