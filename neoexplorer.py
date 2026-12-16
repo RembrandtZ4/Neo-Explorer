@@ -70,7 +70,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QColo
 
 APP_NAME = "Neo Explorer"
 APP_ID = "neoexplorer"
-VERSION = "1.3.45"
+VERSION = "1.3.46"
 
 LOCALE = QLocale(QLocale.German, QLocale.Germany)
 MIME_DB = QMimeDatabase()
@@ -416,6 +416,7 @@ DEFAULTS = {
     "ownProperties": True,      # eigenes Eigenschaften-Fenster statt KDE-Dialog        # Bereich „Server“ in der Navigation (Server-Manager)
     "showUnmounted": True,      # Dieser PC: nicht eingehängte Partitionen zeigen (per Klick einhängen)
     "sidebarUnmounted": True,   # Navigation: nicht eingehängte Laufwerke zeigen (Aufklappen hängt ein)
+    "unmountedCollapsed": False,  # Bereich „Nicht eingehängt“ in der Navigation zugeklappt (wird gemerkt)
     "autoMount": True,          # Wechselmedien (USB, SD, CD) beim Einstecken automatisch einhängen
     "plugAction": "notify",     # beim Einstecken: "none" / "notify" (Hinweis mit Öffnen) / "open" (Tab öffnen)
     "servers": "[]",            # Server-Manager: Liste als JSON (Passwörter liegen in KWallet)
@@ -11854,17 +11855,7 @@ class Explorer(QMainWindow):
                         "drive-removable-media|drive-harddisk" if rp.startswith(("/run/media", "/media")) else "drive-harddisk")
                 self._tree_root(self._sidebar_item(pc, name, rp, icon,
                                    f"{rp}\n{human_size(st.bytesFree())} frei von {human_size(st.bytesTotal())}"))
-            if cfg["sidebarUnmounted"]:
-                # nicht eingehängte Laufwerke: blass, Aufklappen/Anklicken hängt ein
-                dim = QColor(getattr(self, "pane_colors", DARK)["textDim"])
-                for d in unmounted_partitions():
-                    it = self._sidebar_item(pc, d["name"], None, d["icon"],
-                                            f"{d['dev']} · {human_size(d['total'])} · {d['fs']}\nNicht eingehängt – "
-                                            f"Anklicken oder Aufklappen hängt es ein")
-                    it.setData(0, DEV_ROLE, d["dev"])
-                    it.setData(0, ACTION_ROLE, "mount")
-                    it.setForeground(0, dim)
-                    self._net_dummy(it)
+        unmounted = unmounted_partitions() if cfg["sidebarUnmounted"] and cfg["showPC"] else []
         if cfg["showNetwork"]:
             self._sidebar_spacer()
             netroot = self._sidebar_header("Netzwerk", "network-workgroup|network-wired|folder-network")
@@ -11893,6 +11884,20 @@ class Explorer(QMainWindow):
                                         f"„{entry.get('text')}“ in {entry.get('root')}")
                 it.setData(0, ACTION_ROLE, "saved-search")
                 it.setData(0, SEARCH_ROLE, entry["name"])
+        if unmounted:
+            # eigener Bereich „Nicht eingehängt“: blass, Aufklappen/Anklicken hängt ein (danach unter Dieser PC)
+            self._sidebar_spacer()
+            uh = self._sidebar_header("Nicht eingehängt", "drive-harddisk")
+            uh.setToolTip(0, "Laufwerke, die noch nicht eingehängt sind – Anklicken oder Aufklappen hängt sie ein")
+            for d in unmounted:
+                it = self._sidebar_item(uh, d["name"], None, d["icon"],
+                                        f"{d['dev']} · {human_size(d['total'])} · {d['fs']}\nNicht eingehängt – "
+                                        f"Anklicken oder Aufklappen hängt es ein")
+                it.setData(0, DEV_ROLE, d["dev"])
+                it.setData(0, ACTION_ROLE, "mount")
+                self._net_dummy(it)
+            if first and cfg["unmountedCollapsed"]:
+                collapsed.add("Nicht eingehängt")
         servers = [x for x in self.servers() if x.get("sidebar", True) and x.get("host")]
         if cfg["showServers"] and servers:
             self._sidebar_spacer()
@@ -11950,6 +11955,8 @@ class Explorer(QMainWindow):
             return
         if item.data(0, HEADER_ROLE):
             item.setExpanded(not item.isExpanded())
+            if item.text(0) == "Nicht eingehängt":      # Zustand über den Neustart hinaus merken
+                self.cfg["unmountedCollapsed"] = not item.isExpanded()
             return
         if item.data(0, ACTION_ROLE) == "add-net":
             self.add_network_place()
