@@ -43,6 +43,7 @@ import hashlib
 import html as _html
 import json
 import math
+import errno
 import os
 import re
 import platform
@@ -70,7 +71,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QColo
 
 APP_NAME = "Neo Explorer"
 APP_ID = "neoexplorer"
-VERSION = "1.3.50"
+VERSION = "1.3.51"
 
 LOCALE = QLocale(QLocale.German, QLocale.Germany)
 MIME_DB = QMimeDatabase()
@@ -4905,7 +4906,13 @@ class CopyEngine(QThread):
                     raise CancelTask() if self.cancel_task else SkipFile()
                 h = got
         else:
-            h = self._copy_stream(sp, dp, size, h)
+            net = bool(kiofuse_match(sp) or kiofuse_match(dp)) or is_network(os.path.dirname(dp)) \
+                or is_network(os.path.dirname(sp))
+            # ohne Prüfen: der Kernel kopiert (wie cp); mit Prüfen bleibt es beim eigenen Lesen, weil die
+            # Prüfsumme der Quelle dabei gleich mitläuft (sonst müsste die Quelle ein zweites Mal gelesen werden)
+            done = (not net) and h is None and self._copy_kernel(sp, dp, size, False)
+            if not done:
+                h = self._copy_stream(sp, dp, size, h)
             copy_meta(sp, dp, res)
         s["files_done"] += 1
         if h is None and self.verify:              # „Prüfen“ erst während dieser Datei eingeschaltet
@@ -4929,6 +4936,55 @@ class CopyEngine(QThread):
             s["verifying"] = False
 
 
+    def _copy_kernel(self, sp, dp, size, verify):
+        """Lokal → lokal: der Kernel kopiert direkt (copy_file_range, sonst sendfile) – ohne den Umweg über
+        Python-Speicher. Auf demselben btrfs ggf. sofort (Reflink). False = Kernel kann es nicht, normal kopieren."""
+        s = self._snap
+        step = 64 * 1024 * 1024
+        mode = "range" if hasattr(os, "copy_file_range") else "sendfile"
+        with open(sp, "rb") as fi, open(dp, "wb") as fo:
+            fdi, fdo = fi.fileno(), fo.fileno()
+            try:
+                os.posix_fadvise(fdi, 0, 0, os.POSIX_FADV_SEQUENTIAL)
+            except (AttributeError, OSError):
+                pass
+            pos = 0
+            while True:
+                self._wait_pause()
+                if self.cancel_task:
+                    raise CancelTask()
+                if self.skip_file:
+                    raise SkipFile()
+                try:
+                    if mode == "range":
+                        n = os.copy_file_range(fdi, fdo, step)
+                    else:
+                        n = os.sendfile(fdo, fdi, pos, step)
+                except OSError as e:
+                    if pos == 0 and e.errno in (errno.EXDEV, errno.EINVAL, errno.ENOSYS, errno.EOPNOTSUPP,
+                                                errno.ENOTSUP, errno.EBADF):
+                        if mode == "range":            # z. B. zwischen verschiedenen Dateisystemen → sendfile
+                            mode = "sendfile"
+                            continue
+                        return False                   # auch sendfile geht nicht → normal kopieren
+                    raise
+                if n == 0:
+                    if pos == 0 and size > 0:          # nichts kopiert, obwohl die Datei Inhalt hat
+                        if mode == "range":
+                            mode = "sendfile"
+                            continue
+                        return False
+                    break
+                pos += n
+                s["file_done"] += n
+                s["bytes_done"] += n
+                self._emit()
+            if verify:                                 # Ziel danach wirklich von der Platte lesen
+                fo.flush()
+                os.fsync(fdo)
+                drop_cache(fdo)
+        return True
+
     def _copy_stream(self, sp, dp, size, h):
         """Lesen und Schreiben gleichzeitig: ein Lese-Thread füllt eine Warteschlange, hier wird geschrieben.
         Vorher lief beides abwechselnd – im Netzwerk wartete jedes Stück auf das vorige."""
@@ -4936,7 +4992,7 @@ class CopyEngine(QThread):
         import threading
         s = self._snap
         net = bool(kiofuse_match(sp) or kiofuse_match(dp)) or is_network(os.path.dirname(dp))
-        chunk = CHUNK * 4 if net else CHUNK
+        chunk = CHUNK * 4
         q = queue.Queue(maxsize=4)
         stop = threading.Event()
 
