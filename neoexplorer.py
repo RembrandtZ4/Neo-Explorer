@@ -70,7 +70,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QColo
 
 APP_NAME = "Neo Explorer"
 APP_ID = "neoexplorer"
-VERSION = "1.3.47"
+VERSION = "1.3.48"
 
 LOCALE = QLocale(QLocale.German, QLocale.Germany)
 MIME_DB = QMimeDatabase()
@@ -2443,6 +2443,15 @@ class RubberBand(QObject):
         self.start = None
         self._swallow = False
         self._finish()
+        # Nach einem Ziehen unter Wayland blieb der Rahmen beim ersten Mal unsichtbar (markiert wurde aber) –
+        # die Rahmen-Ebene frisch anlegen, statt die alte weiterzuverwenden
+        try:
+            old = self.overlay
+            self.overlay = _BandOverlay(self.v.viewport())
+            old.hide()
+            old.deleteLater()
+        except RuntimeError:
+            pass
 
     def _offset(self):
         """Wie weit der Inhalt verschoben ist – in Pixeln. Die Scrollleisten taugen dafür nicht überall:
@@ -2683,6 +2692,9 @@ class RubberBand(QObject):
                 self.base = QItemSelection(sm.selection()) if ev.modifiers() & Qt.ControlModifier else QItemSelection()
                 self.overlay.show()
                 self.overlay.raise_()
+                if BAND_DEBUG:
+                    print(f"[rahmen] Rahmen sichtbar={self.overlay.isVisible()} Ebene={id(self.overlay) & 0xffff:x} "
+                          f"Fenster aktiv={self.v.window().isActiveWindow()}", flush=True)
             self._autoscroll(pos)
             self._update(pos)
             return True
@@ -2733,7 +2745,10 @@ class RubberBand(QObject):
         off = self._offset()
         a = self.start - off
         r = QRect(a, pos).normalized()
+        old = self.overlay.geometry()
         self.overlay.setGeometry(r.intersected(self.v.viewport().rect().adjusted(0, 0, 1, 1)))
+        self.overlay.update()
+        self.v.viewport().update(old.united(self.overlay.geometry()))
         model = self.v.model()
         root = self.v.rootIndex()
         sel = QItemSelection(self.base)
