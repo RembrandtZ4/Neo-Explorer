@@ -71,7 +71,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QColo
 
 APP_NAME = "Neo Explorer"
 APP_ID = "neoexplorer"
-VERSION = "1.3.53"
+VERSION = "1.3.54"
 
 LOCALE = QLocale(QLocale.German, QLocale.Germany)
 MIME_DB = QMimeDatabase()
@@ -438,7 +438,9 @@ DEFAULTS = {
     "tabDrop": True,            # Dateien auf einen Tab ziehen → Tab wechselt / dorthin ablegen
     "folderPreview": True,      # Ordnersymbol zeigt Bilder aus dem Ordner (große Symbole)
     "keepRunning": True,        # nach dem letzten Fenster unsichtbar weiterlaufen → neue Fenster sofort
-    "autostartBackground": False,  # bei der Anmeldung schon im Hintergrund starten
+    "autostartBackground": True,   # bei der Anmeldung schon im Hintergrund starten
+    "spareWindow": True,        # immer ein unsichtbares Fenster vorgebaut halten („Im Ordner anzeigen“ sofort)
+    "fm1Target": "window",      # „Im Ordner anzeigen“ aus anderen Programmen: "window" (neues Fenster) / "tab"
     "iconGapX": 24,             # Abstand zwischen Symbolen waagrecht (große Symbole, Galerie-Raster)
     "iconGapY": 8,              # … und senkrecht
     "iconFitAspect": True,
@@ -8870,6 +8872,9 @@ class OptionsDialog(QDialog):
         f.addRow("Eigenschaften:", check("ownProperties", "Eigenes Fenster (Berechtigungen, vorherige Versionen) statt KDE-Dialog"))
         f.addRow("Start:", check("keepRunning", "Im Hintergrund bereithalten – neue Fenster öffnen sofort"))
         f.addRow("", check("autostartBackground", "Schon bei der Anmeldung im Hintergrund starten"))
+        f.addRow("", check("spareWindow", "Immer ein Fenster unsichtbar vorbereiten (auch wenn schon eines offen ist)"))
+        f.addRow("„Im Ordner anzeigen“:", combo("fm1Target", [("window", "Neues Fenster öffnen (wie Windows)"),
+                                                               ("tab", "Neuer Tab im offenen Fenster")]))
         f.addRow("Markieren:", check("checkBoxes", "Kontrollkästchen zum Markieren anzeigen"))
         f.addRow("Ziehen:", check("dragHint", "Hinweis beim Ziehen („Nach … kopieren / verschieben“)"))
         f.addRow("Löschen:", check("confirmTrash", "Vor dem Verschieben in den Papierkorb nachfragen"))
@@ -16233,9 +16238,39 @@ def show_for_args(args):
     return w
 
 
+_SPARE_PENDING = [False]
+
+
+def ensure_spare(delay=2500):
+    """Ein unsichtbares Ersatzfenster im Leerlauf vorbauen, damit das nächste Fenster sofort da ist –
+    auch wenn schon eines offen ist (sonst wurde dann jedes Mal neu gebaut)."""
+    if _SPARE_PENDING[0]:
+        return
+
+    def build():
+        _SPARE_PENDING[0] = False
+        app = QApplication.instance()
+        cfg = Config()
+        if getattr(app, "_quitting", False) or not (cfg["keepRunning"] and cfg["spareWindow"]):
+            return
+        if any(getattr(w, "_parked", False) and not w.isVisible() for w in explorers()):
+            return
+        try:
+            w = Explorer(None)
+            WINDOWS.append(w)
+            w.destroyed.connect(lambda *_: WINDOWS.remove(w) if w in WINDOWS else None)
+            w._parked = True
+            park_check()
+        except Exception:  # noqa: BLE001
+            pass
+    _SPARE_PENDING[0] = True
+    QTimer.singleShot(delay, build)
+
+
 def show_location(start, select=None):
     """Ordner zeigen (select = darin markieren) – ein unsichtbar bereitgehaltenes Fenster wird wiederverwendet."""
     parked = next((w for w in explorers() if getattr(w, "_parked", False) and not w.isVisible()), None)
+    ensure_spare()                               # Ersatz für das jetzt verbrauchte bzw. neu gebaute Fenster
     if parked is not None:
         w = parked
         w._parked = False
@@ -16386,7 +16421,17 @@ def _fm1_show(targets):
     ein Ordner ist (sonst würde man hineinspringen statt ihn zu zeigen)."""
     for i, (folder, select) in enumerate(targets):
         try:
-            if i == 0:
+            vis = [w for w in explorers() if w.isVisible()]
+            if i == 0 and Config()["fm1Target"] == "tab" and vis:
+                # als neuer Tab im zuletzt benutzten Fenster – das ist ohnehin sofort da
+                aw = QApplication.activeWindow()
+                w = aw if aw in vis else vis[-1]
+                w.add_tab(folder)
+                w.raise_()
+                w.activateWindow()
+                if select:
+                    w.reveal_file(select)
+            elif i == 0:
                 show_location(folder, select)
             else:
                 open_window(folder, select)
@@ -16484,6 +16529,8 @@ def main():
         w._parked = True
         sys.exit(app.exec())
     show_for_args(sys.argv[1:])
+    if keep:
+        ensure_spare(4000)                       # nach dem Start im Leerlauf ein Ersatzfenster vorbauen
     sys.exit(app.exec())
 
 
