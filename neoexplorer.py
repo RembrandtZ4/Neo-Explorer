@@ -59,7 +59,7 @@ from pathlib import Path
 from PySide6.QtCore import (QByteArray, QDate, QDateTime, QFileDevice, QFileSystemWatcher, QPoint, QPointF, QRect, QRectF, QCollator, QDir, QEvent, QFileInfo, QItemSelection, QItemSelectionModel, QLocale, QMimeData,
                             QMimeDatabase, QModelIndex, QPersistentModelIndex, QObject, QRunnable, QSettings, QSize, QProcess, QProcessEnvironment, QSortFilterProxyModel, QTime, QTimeZone,
                             QStandardPaths, QStorageInfo, Qt, QThread, QThreadPool, QTimer, QUrl, Signal)
-from PySide6.QtGui import (QAbstractFileIconProvider, QColor, QDesktopServices, QGuiApplication, QIcon, QImage,
+from PySide6.QtGui import (QAbstractFileIconProvider, QColor, QPainterPath, QDesktopServices, QGuiApplication, QIcon, QImage,
                            QCursor, QDrag, QWindow, QFont, QFontMetrics, QMouseEvent, QImageReader, QKeySequence, QPainter, QPalette, QPen, QPixmap, QShortcut,
                            QStandardItem, QStandardItemModel)
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QColorDialog, QComboBox, QDialog, QDialogButtonBox,
@@ -71,7 +71,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QColo
 
 APP_NAME = "Neo Explorer"
 APP_ID = "neoexplorer"
-VERSION = "1.3.56"
+VERSION = "1.3.57"
 
 LOCALE = QLocale(QLocale.German, QLocale.Germany)
 MIME_DB = QMimeDatabase()
@@ -489,6 +489,8 @@ DEFAULTS = {
     "scrollAlwaysWide": False,
     "scrollAutoHide": True,     # Scrollbalken nur beim Scrollen/Überfahren zeigen (wie Windows 11)
     "scrollOverlay": True,      # Scrollleiste über dem Inhalt (ohne eigenen Streifen, wie Windows 11)
+    "tabStyle": "merged",       # aktiver Tab: "merged" (geht wie bei Windows 11 in die Leiste über) / "tile" (bisher)
+    "tabRadius": 8,             # Eckenradius der Tabs
     "tabMinWidth": 130,
     "tabMaxWidth": 230,
     "tabHeight": 32,
@@ -690,12 +692,12 @@ QDialog { background: %(window)s; color: %(text)s; }
 QMainWindow { background: %(mainwin)s; color: %(text)s; }
 QWidget#central { background: %(central)s; color: %(text)s; border: %(cborder)s; }
 QWidget { color: %(text)s; font-size: %(font)spt; }
-QWidget#tabstrip { background: %(strip)s; }
+QWidget#tabstrip { background: %(stripbg)s; }
 QWidget#topbar, QWidget#commandbar { background: %(bar)s; }
 QWidget#commandbar { border-bottom: 1px solid %(divider)s; }
 QTabBar#tabs { background: transparent; }
 QTabBar#tabs::tab { background: transparent; color: %(textDim)s; padding: %(tabpad)spx 6px %(tabpad)spx 12px; margin: 6px 1px 0 1px;
-    border-top-left-radius: 8px; border-top-right-radius: 8px;
+    border-top-left-radius: %(tabrad)spx; border-top-right-radius: %(tabrad)spx;
     font-size: %(tabfont)spt; }
 QTabBar#tabs::tab:hover { background: %(hover)s; color: %(text)s; }
 QTabBar#tabs::tab:selected { background: %(tabsel)s; color: %(text)s; }
@@ -6289,11 +6291,6 @@ class NeoTabBar(QTabBar):
             self.parentWidget().installEventFilter(self)
             self._watching = True
 
-    def eventFilter(self, obj, ev):
-        if ev.type() == QEvent.Resize and obj is self.parentWidget() and self.win.cfg["tabShrink"]:
-            self.updateGeometry()
-        return False
-
     def minimumTabSizeHint(self, i):
         return QSize(72 if self.win.cfg["tabShrink"] else self.tabSizeHint(i).width(), super().minimumTabSizeHint(i).height())
 
@@ -6361,12 +6358,90 @@ class NeoTabBar(QTabBar):
         if i != self.hover:
             self.hover = i
             self.win.update_tab_close()
+            self.update()
         super().mouseMoveEvent(e)
 
     def leaveEvent(self, e):
         self.hover = -1
         self.win.update_tab_close()
+        self.update()
         super().leaveEvent(e)
+
+    # ── Stil „verschmolzen“ (Windows 11): Streifen mit Aussparung, aktiver Tab geht in die Leiste über ──
+    def _merged(self):
+        return getattr(self.win, "_tab_merged", False)
+
+    def selected_path(self, target):
+        """Umriss des aktiven Tabs in Koordinaten von target: oben runde Ecken, unten nach außen geschwungen."""
+        i = self.currentIndex()
+        if i < 0:
+            return None
+        r = self.tabRect(i)
+        if r.isEmpty():
+            return None
+        tl = self.mapTo(target, r.topLeft())
+        x0, x1 = tl.x() + 1, tl.x() + r.width() - 1
+        top = tl.y() + 6                              # Abstand oben wie im Stylesheet (margin-top)
+        bottom = target.height()
+        rad = max(0, min(16, self.win.cfg["tabRadius"]))
+        foot = min(8, rad) if rad else 0
+        p = QPainterPath()
+        p.moveTo(x0 - foot, bottom)
+        if foot:
+            p.quadTo(x0, bottom, x0, bottom - foot)
+        p.lineTo(x0, top + rad)
+        if rad:
+            p.quadTo(x0, top, x0 + rad, top)
+        p.lineTo(x1 - rad, top)
+        if rad:
+            p.quadTo(x1, top, x1, top + rad)
+        p.lineTo(x1, bottom - foot)
+        if foot:
+            p.quadTo(x1, bottom, x1 + foot, bottom)
+        p.closeSubpath()
+        return p
+
+    def eventFilter(self, obj, ev):
+        if ev.type() == QEvent.Paint and obj is self.parentWidget() and self._merged():
+            fill = getattr(self.win, "_strip_fill", None)
+            if fill is not None:
+                pa = QPainter(obj)
+                pa.setRenderHint(QPainter.Antialiasing)
+                full = QPainterPath()
+                full.addRect(QRectF(obj.rect()))
+                sel = self.selected_path(obj)
+                pa.fillPath(full.subtracted(sel) if sel is not None else full, fill)
+                tf = getattr(self.win, "_tab_fill", None)
+                if sel is not None and tf is not None:
+                    pa.fillPath(sel, tf)
+                pa.end()
+            return False
+        if ev.type() == QEvent.Resize and obj is self.parentWidget() and self.win.cfg["tabShrink"]:
+            self.updateGeometry()
+        return False
+
+    def paintEvent(self, e):
+        super().paintEvent(e)
+        if not self._merged():
+            return
+        r = self.tabRect(self.currentIndex()) if self.currentIndex() >= 0 else QRect()
+        if r != getattr(self, "_last_sel", None):
+            self._last_sel = r
+            if self.parentWidget() is not None:
+                self.parentWidget().update()          # Aussparung im Streifen mitziehen
+        # feine Trennstriche zwischen inaktiven Tabs (nicht neben dem aktiven oder dem überfahrenen)
+        pa = QPainter(self)
+        col = QColor(self.palette().color(QPalette.WindowText))
+        col.setAlpha(55)
+        pa.setPen(QPen(col, 1))
+        cur, hov = self.currentIndex(), self.hover
+        for i in range(self.count() - 1):
+            if {i, i + 1} & {cur, hov}:
+                continue
+            x = self.tabRect(i).right()
+            cy = self.tabRect(i).center().y() + 3
+            pa.drawLine(x, cy - 8, x, cy + 8)
+        pa.end()
 
 
 class SidebarTree(QTreeWidget):
@@ -8677,6 +8752,9 @@ class OptionsDialog(QDialog):
 
         # ── Leisten: Tabs, Zahnrad, Suchfeld, Adressfeld ──
         w, f = page()
+        f.addRow("Tab-Stil:", combo("tabStyle", [("merged", "Verschmolzen – aktiver Tab geht in die Leiste über (Windows 11)"),
+                                                  ("tile", "Kachel (bisher)")]))
+        f.addRow("Tabs – Eckenradius:", spin("tabRadius", 0, 16))
         f.addRow("Tabs – Breite min.:", spin("tabMinWidth", 60, 300))
         f.addRow("Breite max.:", spin("tabMaxWidth", 100, 500))
         f.addRow("Höhe:", spin("tabHeight", 24, 48))
@@ -11580,7 +11658,8 @@ class Explorer(QMainWindow):
         self.tabbar.customContextMenuRequested.connect(self.tab_menu)
         self.tabbar.tabBarDoubleClicked.connect(lambda i: self.new_tab() if i < 0 else None)
         self.tabbar.installEventFilter(self)
-        lay.addWidget(self.tabbar)
+        lay.addWidget(self.tabbar, 0, Qt.AlignBottom)      # Tabs sitzen unten auf – der aktive geht in die Leiste über
+        w.installEventFilter(self.tabbar)
         plus = self._button("tab-new|list-add", tip="Neuer Tab (Strg+T)", slot=self.new_tab)
         plus.setObjectName("newtab")
         lay.addWidget(plus)
@@ -12605,6 +12684,20 @@ class Explorer(QMainWindow):
             if cfg["glassMenus"]:
                 c.update(menu=hex_rgba(c["menu"], min(1.0, a + 0.08)))
         c.update(field_styles(cfg, c))
+        # Tabs „verschmolzen“: die Leiste malt NeoTabBar/der Tabstreifen selbst (mit Aussparung für den aktiven Tab)
+        self._tab_merged = cfg["tabStyle"] == "merged"
+        c["tabrad"] = max(0, min(16, cfg["tabRadius"]))
+        if self._tab_merged:
+            if self.glass:
+                self._strip_fill = QColor(0, 0, 0, 22 if light else 70)   # Streifen etwas dunkler als die Fläche
+                self._tab_fill = None                                       # aktiver Tab = die Glasfläche selbst
+            else:
+                self._strip_fill = QColor(c["strip"])
+                self._tab_fill = QColor(c["bar"])
+            c["stripbg"] = "transparent"
+            c["tabsel"] = "transparent"
+        else:
+            c["stripbg"] = c["strip"]
         app = QApplication.instance()
         app.setPalette(make_palette(c, light))
         c["selDim"], c["selDimEdge"] = sel_dim(c["sel"]), "rgba(128,128,128,0.45)"
