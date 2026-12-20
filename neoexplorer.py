@@ -71,7 +71,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QColo
 
 APP_NAME = "Neo Explorer"
 APP_ID = "neoexplorer"
-VERSION = "1.3.57"
+VERSION = "1.3.58"
 
 LOCALE = QLocale(QLocale.German, QLocale.Germany)
 MIME_DB = QMimeDatabase()
@@ -491,6 +491,7 @@ DEFAULTS = {
     "scrollOverlay": True,      # Scrollleiste über dem Inhalt (ohne eigenen Streifen, wie Windows 11)
     "tabStyle": "merged",       # aktiver Tab: "merged" (geht wie bei Windows 11 in die Leiste über) / "tile" (bisher)
     "tabRadius": 8,             # Eckenradius der Tabs
+    "tabStripDark": False,      # Tabstreifen abdunkeln (Windows 11) – aus: eine durchgehende Fläche, nur der Tab leicht hervorgehoben
     "tabMinWidth": 130,
     "tabMaxWidth": 230,
     "tabHeight": 32,
@@ -6404,14 +6405,15 @@ class NeoTabBar(QTabBar):
     def eventFilter(self, obj, ev):
         if ev.type() == QEvent.Paint and obj is self.parentWidget() and self._merged():
             fill = getattr(self.win, "_strip_fill", None)
-            if fill is not None:
+            tf = getattr(self.win, "_tab_fill", None)
+            if fill is not None or tf is not None:
                 pa = QPainter(obj)
                 pa.setRenderHint(QPainter.Antialiasing)
-                full = QPainterPath()
-                full.addRect(QRectF(obj.rect()))
                 sel = self.selected_path(obj)
-                pa.fillPath(full.subtracted(sel) if sel is not None else full, fill)
-                tf = getattr(self.win, "_tab_fill", None)
+                if fill is not None:
+                    full = QPainterPath()
+                    full.addRect(QRectF(obj.rect()))
+                    pa.fillPath(full.subtracted(sel) if sel is not None else full, fill)
                 if sel is not None and tf is not None:
                     pa.fillPath(sel, tf)
                 pa.end()
@@ -8755,6 +8757,7 @@ class OptionsDialog(QDialog):
         f.addRow("Tab-Stil:", combo("tabStyle", [("merged", "Verschmolzen – aktiver Tab geht in die Leiste über (Windows 11)"),
                                                   ("tile", "Kachel (bisher)")]))
         f.addRow("Tabs – Eckenradius:", spin("tabRadius", 0, 16))
+        f.addRow("", check("tabStripDark", "Tabstreifen abdunkeln (wie Windows 11) – aus: eine durchgehende Fläche"))
         f.addRow("Tabs – Breite min.:", spin("tabMinWidth", 60, 300))
         f.addRow("Breite max.:", spin("tabMaxWidth", 100, 500))
         f.addRow("Höhe:", spin("tabHeight", 24, 48))
@@ -12688,12 +12691,22 @@ class Explorer(QMainWindow):
         self._tab_merged = cfg["tabStyle"] == "merged"
         c["tabrad"] = max(0, min(16, cfg["tabRadius"]))
         if self._tab_merged:
-            if self.glass:
-                self._strip_fill = QColor(0, 0, 0, 22 if light else 70)   # Streifen etwas dunkler als die Fläche
-                self._tab_fill = None                                       # aktiver Tab = die Glasfläche selbst
+            if cfg["tabStripDark"]:
+                if self.glass:
+                    self._strip_fill = QColor(0, 0, 0, 22 if light else 70)   # Streifen dunkler als die Fläche
+                    self._tab_fill = None                                       # aktiver Tab = die Glasfläche selbst
+                else:
+                    self._strip_fill = QColor(c["strip"])
+                    self._tab_fill = QColor(c["bar"])
             else:
-                self._strip_fill = QColor(c["strip"])
-                self._tab_fill = QColor(c["bar"])
+                # eine durchgehende Fläche wie vorher – nur der aktive Tab weich hervorgehoben (mit Füßen)
+                self._strip_fill = None
+                if self.glass:
+                    self._tab_fill = QColor(0, 0, 0, 15) if light else QColor(255, 255, 255, 18)
+                else:
+                    self._tab_fill = QColor(c["bar"])
+                    if QColor(c["bar"]) == QColor(c["strip"]):
+                        self._tab_fill = QColor(0, 0, 0, 15) if light else QColor(255, 255, 255, 18)
             c["stripbg"] = "transparent"
             c["tabsel"] = "transparent"
         else:

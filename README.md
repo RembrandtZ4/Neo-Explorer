@@ -27,6 +27,7 @@ Written in Python with PySide6 (Qt 6), German interface.
 - 1.3.16: dropping onto folders works again in the icon views; dragging also starts from anywhere on a selected row/tile
 - 1.3.17: moving files/folders into a folder within the same window works (drop handled by Neo Explorer itself)
 - 1.3.18: much faster start (video player loaded only when needed, folder sizes counted after the window is up, icon theme index cached) and an optional background mode – new windows open instantly, also from „Show in folder“ (Options ▸ Behaviour)
+- 1.3.58: tab strip is one continuous surface again by default, only the active tab is softly highlighted (darker strip is an option)
 - 1.3.57: tabs in Windows 11 style: the active tab flows seamlessly into the toolbar (rounded top, curved feet, slightly darker tab strip, fine separators); option „Tab style“ and corner radius
 - 1.3.56: This PC: a rubber band can be drawn from the free page area too and selects across all sections
 - 1.3.55: drives keep a fixed order in the navigation (standard, by name, by mount point or your own – drag in Options ▸ This PC or right-click ▸ Move drive)
@@ -173,6 +174,7 @@ Ein Dateimanager für KDE Plasma, der aussieht und sich bedient wie der Explorer
 - 1.3.16: Ablegen auf Ordner geht in den Symbolansichten wieder; Ziehen startet auch von jeder Stelle einer markierten Zeile/Kachel
 - 1.3.17: Verschieben in einen Ordner im selben Fenster klappt (Ablegen erledigt Neo Explorer selbst)
 - 1.3.18: deutlich schnellerer Start (Video-Wiedergabe erst bei Bedarf, Ordnergrößen nach dem Fensteraufbau, Symbolpaket-Verzeichnis zwischengespeichert) und Hintergrund-Bereitschaft – neue Fenster öffnen sofort, auch über „In Ordner anzeigen“ (Optionen ▸ Verhalten)
+- 1.3.58: Tabstreifen standardmäßig wieder eine durchgehende Fläche, nur der aktive Tab weich hervorgehoben (abgedunkelter Streifen als Option)
 - 1.3.57: Tabs im Windows-11-Stil: aktiver Tab geht nahtlos in die Leiste über (oben rund, unten geschwungene Füße, Tabstreifen etwas dunkler, feine Trennstriche); Option „Tab-Stil“ und Eckenradius
 - 1.3.56: Dieser PC: Auswahlrahmen auch aus der freien Fläche, markiert über alle Bereiche
 - 1.3.55: Laufwerke in der Navigation in fester Reihenfolge (Standard, nach Name, nach Einhängepunkt oder eigene – ziehen unter Optionen ▸ Dieser PC oder Rechtsklick ▸ Laufwerk verschieben)
