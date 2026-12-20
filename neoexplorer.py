@@ -16374,6 +16374,20 @@ def open_window(folder=None, select=None):
     return w
 
 
+def _fm1_show(paths):
+    """Ordner oder Dateien (dann markiert) zeigen: das erste über show_for_args, weitere in eigenen Fenstern."""
+    for i, p in enumerate(paths):
+        try:
+            if i == 0:
+                show_for_args([p])
+            elif os.path.isdir(p):
+                open_window(p)
+            else:
+                open_window(os.path.dirname(p), p)
+        except Exception:  # noqa: BLE001
+            pass
+
+
 def register_file_manager():
     """Die Schnittstelle org.freedesktop.FileManager1 anbieten. Darüber öffnen Browser („In Ordner anzeigen“),
     Plasma und andere Programme den Dateimanager – sonst startet dafür immer Dolphin."""
@@ -16385,23 +16399,24 @@ def register_file_manager():
 
     @ClassInfo({"D-Bus Interface": "org.freedesktop.FileManager1"})
     class FileManager1(QDBusAbstractAdaptor):
+        # Sofort antworten und das Fenster erst danach öffnen: Der Aufrufer (Browser, Player …) wartet sonst, bis
+        # das ganze Fenster gebaut ist. Wie beim zweiten Start wird ein bereitgehaltenes Fenster wiederverwendet.
         @Slot("QStringList", str)
         def ShowFolders(self, uris, _startup_id):
-            for u in uris:
-                p = _local(u)
-                if os.path.isdir(p):
-                    open_window(os.path.abspath(p))
+            paths = [os.path.abspath(_local(u)) for u in uris]
+            QTimer.singleShot(0, lambda: _fm1_show([p for p in paths if os.path.isdir(p)]))
 
         @Slot("QStringList", str)
         def ShowItems(self, uris, _startup_id):
-            done = set()
+            done, items = set(), []
             for u in uris:
                 p = os.path.abspath(_local(u))
                 parent = os.path.dirname(p)
                 if parent in done or not os.path.isdir(parent):
                     continue
                 done.add(parent)
-                open_window(parent, p)
+                items.append(p)
+            QTimer.singleShot(0, lambda: _fm1_show(items))
 
         @Slot("QStringList", str)
         def ShowItemProperties(self, uris, startup_id):
