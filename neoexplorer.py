@@ -71,7 +71,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QColo
 
 APP_NAME = "Neo Explorer"
 APP_ID = "neoexplorer"
-VERSION = "1.3.52"
+VERSION = "1.3.53"
 
 LOCALE = QLocale(QLocale.German, QLocale.Germany)
 MIME_DB = QMimeDatabase()
@@ -16227,6 +16227,14 @@ def show_for_args(args):
         if activate_profile(cfg, prof):
             reload_all_windows()
     start, net, select = parse_args(args)
+    w = show_location(start, select)
+    if net:
+        w.connect_network(net)
+    return w
+
+
+def show_location(start, select=None):
+    """Ordner zeigen (select = darin markieren) – ein unsichtbar bereitgehaltenes Fenster wird wiederverwendet."""
     parked = next((w for w in explorers() if getattr(w, "_parked", False) and not w.isVisible()), None)
     if parked is not None:
         w = parked
@@ -16244,8 +16252,6 @@ def show_for_args(args):
             w.reveal_file(select)
     else:
         w = open_window(start, select)
-    if net:
-        w.connect_network(net)
     return w
 
 
@@ -16374,16 +16380,16 @@ def open_window(folder=None, select=None):
     return w
 
 
-def _fm1_show(paths):
-    """Ordner oder Dateien (dann markiert) zeigen: das erste über show_for_args, weitere in eigenen Fenstern."""
-    for i, p in enumerate(paths):
+def _fm1_show(targets):
+    """(Ordner, Markieren) zeigen: das erste im bereitgehaltenen Fenster (falls da), weitere in eigenen Fenstern.
+    Bei ShowItems wird immer der übergeordnete Ordner geöffnet und das Element markiert – auch wenn es selbst
+    ein Ordner ist (sonst würde man hineinspringen statt ihn zu zeigen)."""
+    for i, (folder, select) in enumerate(targets):
         try:
             if i == 0:
-                show_for_args([p])
-            elif os.path.isdir(p):
-                open_window(p)
+                show_location(folder, select)
             else:
-                open_window(os.path.dirname(p), p)
+                open_window(folder, select)
         except Exception:  # noqa: BLE001
             pass
 
@@ -16404,7 +16410,7 @@ def register_file_manager():
         @Slot("QStringList", str)
         def ShowFolders(self, uris, _startup_id):
             paths = [os.path.abspath(_local(u)) for u in uris]
-            QTimer.singleShot(0, lambda: _fm1_show([p for p in paths if os.path.isdir(p)]))
+            QTimer.singleShot(0, lambda: _fm1_show([(p, None) for p in paths if os.path.isdir(p)]))
 
         @Slot("QStringList", str)
         def ShowItems(self, uris, _startup_id):
@@ -16415,7 +16421,7 @@ def register_file_manager():
                 if parent in done or not os.path.isdir(parent):
                     continue
                 done.add(parent)
-                items.append(p)
+                items.append((parent, p))
             QTimer.singleShot(0, lambda: _fm1_show(items))
 
         @Slot("QStringList", str)
