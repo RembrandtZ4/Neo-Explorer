@@ -27,6 +27,7 @@ Written in Python with PySide6 (Qt 6), German interface.
 - 1.3.16: dropping onto folders works again in the icon views; dragging also starts from anywhere on a selected row/tile
 - 1.3.17: moving files/folders into a folder within the same window works (drop handled by Neo Explorer itself)
 - 1.3.18: much faster start (video player loaded only when needed, folder sizes counted after the window is up, icon theme index cached) and an optional background mode – new windows open instantly, also from „Show in folder“ (Options ▸ Behaviour)
+- 1.3.61: options window all of a piece (no separate dark page area, same glass surface as the main window, translucent fields), now its own window with minimize button and taskbar entry; all small Neo windows follow the same look
 - 1.3.60: default: everything is one continuous surface, the active tab is marked only by bright text and a short rounded accent line
 - 1.3.59: new default look: active tab and the address/command bars below are equally lightened while the tab strip stays the plain surface – the tab grows out of the toolbar; choice of three looks in Options ▸ Bars
 - 1.3.58: tab strip is one continuous surface again by default, only the active tab is softly highlighted (darker strip is an option)
@@ -176,6 +177,7 @@ Ein Dateimanager für KDE Plasma, der aussieht und sich bedient wie der Explorer
 - 1.3.16: Ablegen auf Ordner geht in den Symbolansichten wieder; Ziehen startet auch von jeder Stelle einer markierten Zeile/Kachel
 - 1.3.17: Verschieben in einen Ordner im selben Fenster klappt (Ablegen erledigt Neo Explorer selbst)
 - 1.3.18: deutlich schnellerer Start (Video-Wiedergabe erst bei Bedarf, Ordnergrößen nach dem Fensteraufbau, Symbolpaket-Verzeichnis zwischengespeichert) und Hintergrund-Bereitschaft – neue Fenster öffnen sofort, auch über „In Ordner anzeigen“ (Optionen ▸ Verhalten)
+- 1.3.61: Optionen-Fenster aus einem Guss (keine eigene dunkle Seitenfläche, dieselbe Glasfläche wie das Hauptfenster, durchscheinende Felder), jetzt eigenes Fenster mit Minimieren-Knopf und Taskleisten-Eintrag; alle kleinen Neo-Fenster ziehen mit
 - 1.3.60: Standard: alles eine durchgehende Fläche, der aktive Tab nur durch helle Schrift und einen kurzen runden Strich in der Akzentfarbe
 - 1.3.59: neuer Standard: aktiver Tab und Adress-/Befehlsleiste gleich leicht aufgehellt, oben bleibt die Fläche – der Tab wächst aus der Leiste heraus; drei Varianten unter Optionen ▸ Leisten
 - 1.3.58: Tabstreifen standardmäßig wieder eine durchgehende Fläche, nur der aktive Tab weich hervorgehoben (abgedunkelter Streifen als Option)

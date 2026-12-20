@@ -71,7 +71,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QColo
 
 APP_NAME = "Neo Explorer"
 APP_ID = "neoexplorer"
-VERSION = "1.3.60"
+VERSION = "1.3.61"
 
 LOCALE = QLocale(QLocale.German, QLocale.Germany)
 MIME_DB = QMimeDatabase()
@@ -5201,6 +5201,33 @@ class NeoTitle(QWidget):
             self.dlg.windowHandle().startSystemMove()
 
 
+def neo_seamless(dlg, win):
+    """Kleines Fenster aus einem Guss: Reiter-Seitenfläche, Bildlaufbereiche und Seiten durchsichtig – sichtbar ist
+    nur die eine Fläche des Fensters; Eingabefelder bei Glas leicht durchscheinend."""
+    name = dlg.objectName() or "neodlg"
+    light = QColor(getattr(win, "colors", DARK).get("window", "#202020")).lightness() > 128
+    glass = getattr(win, "glass", win.cfg["glass"])
+    c = getattr(win, "colors", DARK)
+    fldb = ("rgba(0,0,0,0.12)" if light else "rgba(255,255,255,0.12)") if glass else c.get("fieldBorder", "#444")
+    qss = f"""
+        QDialog#{name} QTabWidget::pane {{ background: transparent; border: none; border-top: 1px solid {fldb};
+            border-radius: 0; top: -1px; }}
+        QDialog#{name} QTabWidget, QDialog#{name} QStackedWidget, QDialog#{name} QScrollArea,
+        QDialog#{name} QScrollArea > QWidget, QDialog#{name} QScrollArea > QWidget > QWidget {{ background: transparent; }}"""
+    if glass:
+        fld = "rgba(0,0,0,0.04)" if light else "rgba(255,255,255,0.06)"
+        qss += f"""
+        QDialog#{name} QComboBox, QDialog#{name} QSpinBox, QDialog#{name} QLineEdit, QDialog#{name} QPlainTextEdit,
+        QDialog#{name} QTextEdit, QDialog#{name} QListWidget, QDialog#{name} QTreeWidget {{
+            background: {fld}; border: 1px solid {fldb}; border-radius: 6px; }}
+        QDialog#{name} QComboBox {{ padding: 3px 8px; }}"""
+    dlg.setStyleSheet(dlg.styleSheet() + qss)
+    for area in dlg.findChildren(QScrollArea):
+        area.viewport().setAutoFillBackground(False)
+        if area.widget() is not None:
+            area.widget().setAutoFillBackground(False)
+
+
 def neo_frame(dlg, win, closable=True, minimizable=False):
     """Kleines Fenster im Neo-Look: eigene Titelleiste (wenn im Hauptfenster aktiv) und dieselbe
     durchscheinende Fläche mit Unschärfe wie das Hauptfenster (wenn Transparenz an ist)."""
@@ -5263,6 +5290,7 @@ def neo_frame(dlg, win, closable=True, minimizable=False):
         dlg.setStyleSheet(f"QDialog#{name} {{ background: transparent; }}")
     elif cfg["ownTitlebar"]:
         dlg.setStyleSheet(f"QDialog#{name} {{ border: 1px solid {c['border']}; }}")
+    neo_seamless(dlg, win)                   # aus einem Guss: keine eigene Seitenfläche hinter Reitern/Bildlauf
 
 
 class CopyReport(QDialog):
@@ -8605,7 +8633,11 @@ class OptionsDialog(QDialog):
     Wahlweise Live-Vorschau – „Abbrechen“ stellt dann den alten Stand wieder her."""
 
     def __init__(self, win, page_name=None):
-        super().__init__(win)
+        # eigenständiges Fenster (minimierbar, eigener Taskleisten-Eintrag) statt Unterfenster des Explorers
+        super().__init__(None)
+        self.setWindowFlag(Qt.Window, True)
+        self.setWindowIcon(win.windowIcon())
+        self.setAttribute(Qt.WA_DeleteOnClose)
         self.win = win
         cfg = win.cfg
         self.pending = {}
@@ -9167,7 +9199,8 @@ class OptionsDialog(QDialog):
                 if tabs.tabText(i) == page_name:
                     tabs.setCurrentIndex(i)
         self.setObjectName("optionsdlg")
-        neo_frame(self, win)
+        neo_frame(self, win, minimizable=True)
+
         # alle Reiter müssen hineinpassen (bei größerer Schrift wurde „Über“ abgeschnitten)
         need = self.tabs.tabBar().sizeHint().width() + self.layout().contentsMargins().left() + \
             self.layout().contentsMargins().right() + 24
@@ -12879,7 +12912,17 @@ class Explorer(QMainWindow):
         self.set_option(key, not self.cfg[key])
 
     def show_options(self, page_name=None):
-        OptionsDialog(self, page_name if isinstance(page_name, str) else None).exec()
+        old = getattr(self, "_opts", None)
+        try:
+            if old is not None and old.isVisible():      # schon offen → nach vorn holen (ggf. aus der Taskleiste)
+                old.showNormal()
+                old.raise_()
+                old.activateWindow()
+                return
+        except RuntimeError:
+            pass
+        self._opts = OptionsDialog(self, page_name if isinstance(page_name, str) else None)
+        self._opts.show()
 
     # ── Tabs ──
     def _tab_icon(self, path):
