@@ -71,7 +71,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QColo
 
 APP_NAME = "Neo Explorer"
 APP_ID = "neoexplorer"
-VERSION = "1.3.59"
+VERSION = "1.3.60"
 
 LOCALE = QLocale(QLocale.German, QLocale.Germany)
 MIME_DB = QMimeDatabase()
@@ -491,8 +491,9 @@ DEFAULTS = {
     "scrollOverlay": True,      # Scrollleiste über dem Inhalt (ohne eigenen Streifen, wie Windows 11)
     "tabStyle": "merged",       # aktiver Tab: "merged" (geht wie bei Windows 11 in die Leiste über) / "tile" (bisher)
     "tabRadius": 8,             # Eckenradius der Tabs
-    "tabLook": "lift",          # verschmolzene Tabs: "lift" = Tab + Leisten darunter leicht heller, oben die Fläche;
-                                # "flat" = nur der Tab leicht heller; "dark" = Tabstreifen abgedunkelt (Windows 11)
+    "tabLook": "plain",         # verschmolzene Tabs: "plain" = alles eine Fläche, aktiver Tab nur durch Schrift + Strich;
+                                # "lift" = Tab + Leisten darunter leicht heller; "flat" = nur der Tab leicht heller;
+                                # "dark" = Tabstreifen abgedunkelt (Windows 11)
     "tabMinWidth": 130,
     "tabMaxWidth": 230,
     "tabHeight": 32,
@@ -6432,8 +6433,18 @@ class NeoTabBar(QTabBar):
             self._last_sel = r
             if self.parentWidget() is not None:
                 self.parentWidget().update()          # Aussparung im Streifen mitziehen
-        # feine Trennstriche zwischen inaktiven Tabs (nicht neben dem aktiven oder dem überfahrenen)
         pa = QPainter(self)
+        pa.setRenderHint(QPainter.Antialiasing)
+        if self.win.cfg["tabLook"] == "plain" and self.currentIndex() >= 0:
+            # kurzer, runder Strich unter dem aktiven Tab (wie die Markierung in Windows-11-Menüs)
+            tr = self.tabRect(self.currentIndex())
+            acc = QColor(self.win.colors.get("accent", "#6aa1e8")) if hasattr(self, "win") else QColor("#6aa1e8")
+            wbar = min(28, max(16, tr.width() // 6))
+            pa.setPen(Qt.NoPen)
+            pa.setBrush(acc)
+            pa.drawRoundedRect(QRectF(tr.center().x() - wbar / 2, tr.bottom() - 3, wbar, 3), 1.5, 1.5)
+        pa.setRenderHint(QPainter.Antialiasing, False)
+        # feine Trennstriche zwischen inaktiven Tabs (nicht neben dem aktiven oder dem überfahrenen)
         col = QColor(self.palette().color(QPalette.WindowText))
         col.setAlpha(55)
         pa.setPen(QPen(col, 1))
@@ -8759,6 +8770,7 @@ class OptionsDialog(QDialog):
                                                   ("tile", "Kachel (bisher)")]))
         f.addRow("Tabs – Eckenradius:", spin("tabRadius", 0, 16))
         f.addRow("Tab und Leisten:", combo("tabLook", [
+            ("plain", "Alles eine Fläche – aktiver Tab mit hellem Text und Strich"),
             ("lift", "Tab und Leisten darunter leicht heller, oben die Fläche"),
             ("flat", "Eine Fläche – nur der Tab leicht heller"),
             ("dark", "Tabstreifen oben abgedunkelt (Windows 11)")]))
@@ -12703,6 +12715,11 @@ class Explorer(QMainWindow):
                 else:
                     self._strip_fill = QColor(c["strip"])
                     self._tab_fill = QColor(c["bar"])
+            elif look == "plain":
+                # alles eine durchgehende Fläche – kein Kasten; der aktive Tab hebt sich nur durch helle Schrift
+                # und einen kurzen, runden Strich in der Akzentfarbe unten ab
+                self._strip_fill = None
+                self._tab_fill = None
             elif look == "lift":
                 # oben bleibt die Fläche; aktiver Tab und Adress-/Befehlsleiste gleich leicht aufgehellt –
                 # der Tab wächst so aus der Leiste heraus
