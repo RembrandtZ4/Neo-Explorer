@@ -71,7 +71,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QColo
 
 APP_NAME = "Neo Explorer"
 APP_ID = "neoexplorer"
-VERSION = "1.3.55"
+VERSION = "1.3.56"
 
 LOCALE = QLocale(QLocale.German, QLocale.Germany)
 MIME_DB = QMimeDatabase()
@@ -8333,10 +8333,60 @@ class DrivesPage(QWidget):
         self.win.update_status()
 
     def mousePressEvent(self, e):
-        """Klick auf den Seitenhintergrund (zwischen/neben den Bereichen) hebt die Markierung auf."""
-        if e.button() == Qt.LeftButton and not (e.modifiers() & (Qt.ControlModifier | Qt.ShiftModifier)):
-            self.clear_all()
+        """Klick auf den Seitenhintergrund (zwischen/neben den Bereichen) hebt die Markierung auf –
+        Ziehen von dort zieht einen Rahmen über die ganze Seite (alle Bereiche)."""
+        if e.button() == Qt.LeftButton:
+            add = bool(e.modifiers() & (Qt.ControlModifier | Qt.ShiftModifier))
+            if not add:
+                self.clear_all()
+            self._pband = {"start": e.position().toPoint(), "active": False, "add": add,
+                           "before": {id(l): {l.row(i) for i in l.selectedItems()} for l in self.all_lists()}}
+            e.accept()
+            return
         super().mousePressEvent(e)
+
+    def mouseMoveEvent(self, e):
+        pb = getattr(self, "_pband", None)
+        if pb is None or not (e.buttons() & Qt.LeftButton):
+            return super().mouseMoveEvent(e)
+        pos = e.position().toPoint()
+        if not pb["active"]:
+            if (pos - pb["start"]).manhattanLength() < QApplication.startDragDistance():
+                return
+            pb["active"] = True
+            if not hasattr(self, "_pover"):
+                self._pover = _BandOverlay(self)
+            self._pover.show()
+            self._pover.raise_()
+        r = QRect(pb["start"], pos).normalized()
+        self._pover.setGeometry(r.intersected(self.rect()))
+        self._pover.update()
+        # in allen Bereichen markieren, was der Rahmen schneidet
+        for lst in self.all_lists():
+            if not lst.isVisible():
+                continue
+            before = pb["before"].get(id(lst), set()) if pb["add"] else set()
+            off = lst.viewport().mapTo(self, QPoint(0, 0))
+            lst.blockSignals(True)
+            for row in range(lst.count()):
+                vr = lst.visualItemRect(lst.item(row)).translated(off)
+                want = vr.intersects(r) or row in before
+                if lst.item(row).isSelected() != want:
+                    lst.item(row).setSelected(want)
+            lst.blockSignals(False)
+            lst.viewport().update()
+        self.win.update_status()
+        e.accept()
+
+    def mouseReleaseEvent(self, e):
+        pb = getattr(self, "_pband", None)
+        self._pband = None
+        if pb is not None and pb["active"]:
+            self._pover.hide()
+            self.win.update_status()
+            e.accept()
+            return
+        super().mouseReleaseEvent(e)
 
     def eventFilter(self, obj, ev):
         fl = self.folder_list
