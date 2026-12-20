@@ -71,7 +71,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QColo
 
 APP_NAME = "Neo Explorer"
 APP_ID = "neoexplorer"
-VERSION = "1.3.58"
+VERSION = "1.3.59"
 
 LOCALE = QLocale(QLocale.German, QLocale.Germany)
 MIME_DB = QMimeDatabase()
@@ -491,7 +491,8 @@ DEFAULTS = {
     "scrollOverlay": True,      # Scrollleiste über dem Inhalt (ohne eigenen Streifen, wie Windows 11)
     "tabStyle": "merged",       # aktiver Tab: "merged" (geht wie bei Windows 11 in die Leiste über) / "tile" (bisher)
     "tabRadius": 8,             # Eckenradius der Tabs
-    "tabStripDark": False,      # Tabstreifen abdunkeln (Windows 11) – aus: eine durchgehende Fläche, nur der Tab leicht hervorgehoben
+    "tabLook": "lift",          # verschmolzene Tabs: "lift" = Tab + Leisten darunter leicht heller, oben die Fläche;
+                                # "flat" = nur der Tab leicht heller; "dark" = Tabstreifen abgedunkelt (Windows 11)
     "tabMinWidth": 130,
     "tabMaxWidth": 230,
     "tabHeight": 32,
@@ -8757,7 +8758,10 @@ class OptionsDialog(QDialog):
         f.addRow("Tab-Stil:", combo("tabStyle", [("merged", "Verschmolzen – aktiver Tab geht in die Leiste über (Windows 11)"),
                                                   ("tile", "Kachel (bisher)")]))
         f.addRow("Tabs – Eckenradius:", spin("tabRadius", 0, 16))
-        f.addRow("", check("tabStripDark", "Tabstreifen abdunkeln (wie Windows 11) – aus: eine durchgehende Fläche"))
+        f.addRow("Tab und Leisten:", combo("tabLook", [
+            ("lift", "Tab und Leisten darunter leicht heller, oben die Fläche"),
+            ("flat", "Eine Fläche – nur der Tab leicht heller"),
+            ("dark", "Tabstreifen oben abgedunkelt (Windows 11)")]))
         f.addRow("Tabs – Breite min.:", spin("tabMinWidth", 60, 300))
         f.addRow("Breite max.:", spin("tabMaxWidth", 100, 500))
         f.addRow("Höhe:", spin("tabHeight", 24, 48))
@@ -12691,13 +12695,28 @@ class Explorer(QMainWindow):
         self._tab_merged = cfg["tabStyle"] == "merged"
         c["tabrad"] = max(0, min(16, cfg["tabRadius"]))
         if self._tab_merged:
-            if cfg["tabStripDark"]:
+            look = cfg["tabLook"]
+            if look == "dark":
                 if self.glass:
                     self._strip_fill = QColor(0, 0, 0, 22 if light else 70)   # Streifen dunkler als die Fläche
                     self._tab_fill = None                                       # aktiver Tab = die Glasfläche selbst
                 else:
                     self._strip_fill = QColor(c["strip"])
                     self._tab_fill = QColor(c["bar"])
+            elif look == "lift":
+                # oben bleibt die Fläche; aktiver Tab und Adress-/Befehlsleiste gleich leicht aufgehellt –
+                # der Tab wächst so aus der Leiste heraus
+                self._strip_fill = None
+                if self.glass:
+                    lift = "rgba(255,255,255,0.30)" if light else "rgba(255,255,255,0.07)"
+                    self._tab_fill = QColor(255, 255, 255, 77 if light else 18)
+                else:
+                    lift = c["bar"]
+                    self._tab_fill = QColor(c["bar"])
+                    if QColor(c["bar"]) == QColor(c["window"]):
+                        lift = "rgba(0,0,0,0.035)" if light else "rgba(255,255,255,0.05)"
+                        self._tab_fill = QColor(0, 0, 0, 9) if light else QColor(255, 255, 255, 13)
+                c["bar"] = lift
             else:
                 # eine durchgehende Fläche wie vorher – nur der aktive Tab weich hervorgehoben (mit Füßen)
                 self._strip_fill = None
