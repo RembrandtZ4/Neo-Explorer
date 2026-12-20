@@ -71,7 +71,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QColo
 
 APP_NAME = "Neo Explorer"
 APP_ID = "neoexplorer"
-VERSION = "1.3.54"
+VERSION = "1.3.55"
 
 LOCALE = QLocale(QLocale.German, QLocale.Germany)
 MIME_DB = QMimeDatabase()
@@ -417,6 +417,8 @@ DEFAULTS = {
     "ownProperties": True,      # eigenes Eigenschaften-Fenster statt KDE-Dialog        # Bereich „Server“ in der Navigation (Server-Manager)
     "showUnmounted": True,      # Dieser PC: nicht eingehängte Partitionen zeigen (per Klick einhängen)
     "sidebarUnmounted": True,   # Navigation: nicht eingehängte Laufwerke zeigen (Aufklappen hängt ein)
+    "driveSort": "standard",    # Reihenfolge der Laufwerke: standard / name / mount / custom
+    "driveOrder": [],           # eigene Reihenfolge (Einhängepunkte), bei driveSort = custom
     "unmountedCollapsed": False,  # Bereich „Nicht eingehängt“ in der Navigation zugeklappt (wird gemerkt)
     "autoMount": True,          # Wechselmedien (USB, SD, CD) beim Einstecken automatisch einhängen
     "plugAction": "notify",     # beim Einstecken: "none" / "notify" (Hinweis mit Öffnen) / "open" (Tab öffnen)
@@ -3461,8 +3463,26 @@ def drive_list():
             icon = "media-optical|drive-optical|drive-removable-media"
         out.append(dict(name=name, root=rp, free=st.bytesAvailable(), total=st.bytesTotal(), icon=icon, net=net, fs=fs,
                         dev=dev, eject=removable or dev.startswith("/dev/loop")))
-    out.sort(key=lambda d: (d["net"], d["root"] != "/", d["root"] != "/home", d["name"].lower()))
-    return out
+    return sort_drives(out)
+
+
+def sort_drives(items, cfg=None):
+    """Feste Reihenfolge der Laufwerke (beim Start hängt das System parallel ein – die Reihenfolge wechselt sonst).
+    items: dicts mit name, root, net. Modus driveSort: standard / name / mount / custom (driveOrder)."""
+    cfg = cfg or Config()
+    mode = cfg["driveSort"]
+    base = lambda d: (d.get("net", False), d["root"] != "/", d["root"] != "/home")
+    if mode == "name":
+        key = lambda d: base(d) + (d["name"].lower(),)
+    elif mode == "mount":
+        key = lambda d: base(d) + (d["root"].lower(),)
+    elif mode == "custom":
+        order = [x for x in cfg.list("driveOrder") if isinstance(x, str)]
+        pos = {r: i for i, r in enumerate(order)}
+        key = lambda d: (0, pos[d["root"]]) if d["root"] in pos else (1,) + base(d) + (d["name"].lower(),)
+    else:
+        key = lambda d: base(d) + (d["name"].lower(),)
+    return sorted(items, key=key)
 
 
 MOUNTABLE_FS = {"ntfs", "ntfs3", "ext4", "ext3", "ext2", "btrfs", "exfat", "vfat", "xfs", "f2fs", "hfsplus", "iso9660", "udf"}
@@ -6073,6 +6093,7 @@ HEADER_ROLE = Qt.UserRole + 5
 TREE_ROLE = Qt.UserRole + 6     # Ordnerbaum in der Navigation (Start, Laufwerke und ihre Unterordner)
 DUMMY_ROLE = Qt.UserRole + 7    # Platzhalter, damit ein noch nicht geladener Ordner aufklappbar ist
 DEV_ROLE = Qt.UserRole + 33     # nicht eingehängtes Laufwerk in der Navigation (/dev/…)
+DRIVE_ROLE = Qt.UserRole + 34   # eingehängtes Laufwerk unter „Dieser PC“ in der Navigation (Einhängepunkt)
 LOADED_ROLE = Qt.UserRole + 8
 NET_BUSY_ROLE = Qt.UserRole + 9  # Netzwerkort wird gerade für den Ordnerbaum verbunden
 
@@ -8664,6 +8685,33 @@ class OptionsDialog(QDialog):
         f.addRow("", check("autoMount", "Wechselmedien (USB-Stick, SD-Karte, CD) beim Einstecken automatisch einhängen"))
         f.addRow("Beim Einstecken:", combo("plugAction", [("notify", "Hinweis mit „Öffnen“ zeigen"),
                                                           ("open", "Gleich in neuem Tab öffnen"), ("none", "Nichts tun")]))
+        ds = combo("driveSort", [("standard", "System zuerst, dann nach Name"), ("name", "Nach Name"),
+                                 ("mount", "Nach Einhängepunkt (/mnt/…)"), ("custom", "Eigene Reihenfolge (unten ziehen)")])
+        f.addRow("Laufwerke sortieren:", ds)
+        order = QListWidget()
+        order.setDragDropMode(QAbstractItemView.InternalMove)
+        order.setDefaultDropAction(Qt.MoveAction)
+        order.setMaximumHeight(170)
+        order.setToolTip("Laufwerke an die gewünschte Stelle ziehen – gilt für die Navigation und „Dieser PC“")
+        cur = Config()
+        cur_mode = get("driveSort")
+        tmp = {"driveSort": "custom" if cur_mode == "custom" else cur_mode, "driveOrder": cur.list("driveOrder")}
+
+        class _C(dict):
+            def list(self, k):
+                return list(self.get(k) or [])
+        for d in sort_drives([x for x in drive_list() if not x["net"]], _C(tmp)):
+            it = QListWidgetItem(theme_icon(*d["icon"].split("|")), f"{d['name']}   ({d['root']})")
+            it.setData(Qt.UserRole, d["root"])
+            order.addItem(it)
+
+        def moved(*_):
+            roots = [order.item(i).data(Qt.UserRole) for i in range(order.count())]
+            self.set("driveOrder", roots)
+            if ds.currentData() != "custom":
+                ds.setCurrentIndex(ds.findData("custom"))
+        order.model().rowsMoved.connect(lambda *_: QTimer.singleShot(0, moved))
+        f.addRow("", order)
         f.addRow("Speicherbalken – Höhe:", slider("barHeight", 4, 20))
         f.addRow("Eckenradius:", slider("barRadius", 0, 10))
         f.addRow("Farbe:", combo("barColor", [("silver", "Silber (Neo11)"), ("accent", "Akzentfarbe"),
@@ -11963,6 +12011,7 @@ class Explorer(QMainWindow):
             pc.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable)
             pc.setData(0, Qt.UserRole, THIS_PC)
             pc.setToolTip(0, "Alle Laufwerke mit freiem Speicherplatz anzeigen")
+            vols = []
             for st in QStorageInfo.mountedVolumes():
                 rp = st.rootPath()
                 if not (st.isValid() and st.isReady()):
@@ -11971,10 +12020,15 @@ class Explorer(QMainWindow):
                     continue
                 net = bytes(st.fileSystemType()).decode() in NET_FS
                 name = "System" if rp == "/" else volume_name(st)
+                vols.append(dict(name=name, root=rp, net=net, st=st))
+            for d in sort_drives(vols, cfg):        # feste Reihenfolge statt Einhänge-Reihenfolge
+                rp, st, net, name = d["root"], d["st"], d["net"], d["name"]
                 icon = ("drive-harddisk-root|drive-harddisk" if rp == "/" else "folder-network|network-server" if net else
                         "drive-removable-media|drive-harddisk" if rp.startswith(("/run/media", "/media")) else "drive-harddisk")
-                self._tree_root(self._sidebar_item(pc, name, rp, icon,
-                                   f"{rp}\n{human_size(st.bytesFree())} frei von {human_size(st.bytesTotal())}"))
+                it = self._sidebar_item(pc, name, rp, icon,
+                                        f"{rp}\n{human_size(st.bytesFree())} frei von {human_size(st.bytesTotal())}")
+                it.setData(0, DRIVE_ROLE, rp)
+                self._tree_root(it)
         unmounted = unmounted_partitions() if cfg["sidebarUnmounted"] and cfg["showPC"] else []
         if cfg["showNetwork"]:
             self._sidebar_spacer()
@@ -12118,6 +12172,22 @@ class Explorer(QMainWindow):
         m = QMenu(self)
         url = item.data(0, NET_ROLE)
         path = item.data(0, Qt.UserRole)
+        drive = item.data(0, DRIVE_ROLE)
+        if drive:
+            # Reihenfolge der Laufwerke direkt hier ändern (schaltet auf „eigene Reihenfolge“)
+            sib = [item.parent().child(i) for i in range(item.parent().childCount())] if item.parent() else []
+            roots = [x.data(0, DRIVE_ROLE) for x in sib if x.data(0, DRIVE_ROLE)]
+            k = roots.index(drive) if drive in roots else -1
+            mo = m.addMenu(theme_icon("view-sort", "transform-move"), "Laufwerk verschieben")
+            a = mo.addAction(theme_icon("go-up"), "Nach oben", lambda: self._move_drive(roots, k, k - 1))
+            a.setEnabled(k > 0)
+            a = mo.addAction(theme_icon("go-down"), "Nach unten", lambda: self._move_drive(roots, k, k + 1))
+            a.setEnabled(0 <= k < len(roots) - 1)
+            a = mo.addAction("Ganz nach oben", lambda: self._move_drive(roots, k, 0))
+            a.setEnabled(k > 0)
+            a = mo.addAction("Ganz nach unten", lambda: self._move_drive(roots, k, len(roots) - 1))
+            a.setEnabled(0 <= k < len(roots) - 1)
+            m.addSeparator()
         if item.data(0, ACTION_ROLE) == "mount":
             dev = item.data(0, DEV_ROLE)
             m.addAction(theme_icon("media-mount", "drive-harddisk"), "Einhängen und öffnen",
@@ -13410,6 +13480,19 @@ class Explorer(QMainWindow):
             # udisks hängt manche Abbilder selbst ein – kurz warten, dann einhängen (oder vorhandenen Ort nehmen)
             QTimer.singleShot(700, lambda: self.mount_device(loop, True))
         self._udisks(["loop-setup", "-r", "-f", path], setup, f"„{os.path.basename(path)}“ wird bereitgestellt …")
+
+    def _move_drive(self, roots, i, j):
+        if not (0 <= i < len(roots)) or i == j:
+            return
+        roots = list(roots)
+        known = [x for x in self.cfg.list("driveOrder") if x not in roots]   # gerade nicht eingehängte behalten
+        roots.insert(j, roots.pop(i))
+        self.cfg["driveOrder"] = roots + known
+        self.cfg["driveSort"] = "custom"
+        for w in explorers():
+            w.fill_sidebar()
+            if w.current == THIS_PC:
+                w.drives.fill()
 
     def refresh_drives(self):
         QTimer.singleShot(300, lambda: (self.fill_sidebar(), self.drives.fill() if self.current == THIS_PC else None))

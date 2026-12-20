@@ -27,6 +27,7 @@ Written in Python with PySide6 (Qt 6), German interface.
 - 1.3.16: dropping onto folders works again in the icon views; dragging also starts from anywhere on a selected row/tile
 - 1.3.17: moving files/folders into a folder within the same window works (drop handled by Neo Explorer itself)
 - 1.3.18: much faster start (video player loaded only when needed, folder sizes counted after the window is up, icon theme index cached) and an optional background mode – new windows open instantly, also from „Show in folder“ (Options ▸ Behaviour)
+- 1.3.55: drives keep a fixed order in the navigation (standard, by name, by mount point or your own – drag in Options ▸ This PC or right-click ▸ Move drive)
 - 1.3.54: a hidden spare window is always kept ready (rebuilt after use), so „show in folder“ opens instantly even when a window is already open; option to open it as a new tab instead; starting in the background at login is now on by default
 - 1.3.53: „Show in folder“ (FileManager1) answers immediately and reuses the window kept ready in the background – no more 5 s wait (fix from the NeoNote chat); a selected folder is shown in its parent folder again
 - 1.3.52: copy diagnostics (NEO_DEBUG_KOPIEREN=1 shows method and speed per file)
@@ -170,6 +171,7 @@ Ein Dateimanager für KDE Plasma, der aussieht und sich bedient wie der Explorer
 - 1.3.16: Ablegen auf Ordner geht in den Symbolansichten wieder; Ziehen startet auch von jeder Stelle einer markierten Zeile/Kachel
 - 1.3.17: Verschieben in einen Ordner im selben Fenster klappt (Ablegen erledigt Neo Explorer selbst)
 - 1.3.18: deutlich schnellerer Start (Video-Wiedergabe erst bei Bedarf, Ordnergrößen nach dem Fensteraufbau, Symbolpaket-Verzeichnis zwischengespeichert) und Hintergrund-Bereitschaft – neue Fenster öffnen sofort, auch über „In Ordner anzeigen“ (Optionen ▸ Verhalten)
+- 1.3.55: Laufwerke in der Navigation in fester Reihenfolge (Standard, nach Name, nach Einhängepunkt oder eigene – ziehen unter Optionen ▸ Dieser PC oder Rechtsklick ▸ Laufwerk verschieben)
 - 1.3.54: immer ein unsichtbares Ersatzfenster bereit (wird nach Gebrauch nachgebaut) – „Im Ordner anzeigen“ öffnet sofort, auch wenn schon ein Fenster offen ist; wahlweise als neuer Tab; Start im Hintergrund bei der Anmeldung jetzt standardmäßig an
 - 1.3.53: „Im Ordner anzeigen“ (FileManager1) antwortet sofort und nutzt das bereitgehaltene Fenster – keine 5 s Wartezeit mehr (Fix aus dem NeoNote-Chat); markierte Ordner werden wieder im übergeordneten Ordner gezeigt
 - 1.3.52: Kopier-Diagnose (NEO_DEBUG_KOPIEREN=1 zeigt Weg und Tempo je Datei)
