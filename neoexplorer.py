@@ -71,7 +71,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QColo
 
 APP_NAME = "Neo Explorer"
 APP_ID = "neoexplorer"
-VERSION = "1.3.62"
+VERSION = "1.3.63"
 
 LOCALE = QLocale(QLocale.German, QLocale.Germany)
 MIME_DB = QMimeDatabase()
@@ -406,6 +406,7 @@ DEFAULTS = {
     "copyDisplay": "own",       # Fortschritt: "own" = eigenes Fenster, "system" = KDE-Benachrichtigung (kioclient)
     "copyQueue": True,          # weitere Aufträge in die Warteschlange statt gleichzeitig
     "copyVerify": False,        # nach dem Kopieren mit Prüfsumme kontrollieren
+    "copyParallelAuto": False,  # neue Aufträge auf anderen Platten gleich parallel starten statt warten
     "afterDelay": 60,           # „Wenn alles fertig ist: Herunterfahren …“ – Countdown in Sekunden
     "afterOnError": False,      # auch dann herunterfahren, wenn beim Kopieren Fehler auftraten
     "showPC": True,
@@ -4712,6 +4713,18 @@ class CopyEngine(QThread):
                 del self.queue[i]
         self.queue_changed.emit()
 
+    def take_pending(self, i):
+        """Auftrag i aus der Warteschlange herausnehmen (z. B. um ihn parallel zu starten)."""
+        with self.lock:
+            if not (0 <= i < len(self.queue)):
+                return None
+            items = list(self.queue)
+            t = items.pop(i)
+            self.queue.clear()
+            self.queue.extend(items)
+        self.queue_changed.emit()
+        return t
+
     def move_pending(self, i, j):
         """Auftrag i in der Warteschlange an Stelle j schieben (0 = als Nächstes)."""
         with self.lock:
@@ -5683,6 +5696,9 @@ class CopyWindow(QDialog):
         for label, tip, fn in (("▲", "Nach oben", lambda: self._queue_step(-1)),
                                ("▼", "Nach unten", lambda: self._queue_step(1)),
                                ("Als Nächstes", "Diesen Auftrag als nächsten ausführen", lambda: self._queue_to(0)),
+                               ("Parallel starten", "Diesen Auftrag sofort zusätzlich starten (eigenes Fenster)",
+                                lambda: self.queue.currentRow() >= 0
+                                and self.ex.start_parallel(self.engine, self.queue.currentRow())),
                                ("Entfernen", "Aus der Warteschlange entfernen", self._queue_remove)):
             b = QPushButton(label)
             b.setToolTip(tip)
@@ -5693,7 +5709,8 @@ class CopyWindow(QDialog):
         qrow.addStretch(1)
         lay.addLayout(qrow)
         arow = QHBoxLayout()
-        arow.addWidget(QLabel("Wenn alles fertig ist:"))
+        self.after_label = QLabel("Wenn alles fertig ist:")
+        arow.addWidget(self.after_label)
         self.after = QComboBox()
         for key, label in AFTER_ACTIONS:
             self.after.addItem(label, key)
@@ -5782,16 +5799,18 @@ class CopyWindow(QDialog):
 
     def hideEvent(self, e):
         super().hideEvent(e)
+        self._last = None
         if not _TB_ERROR[0]:                    # Fehler bleibt rot, bis die Fehlerliste zu ist
-            taskbar_progress(None)
+            self.ex._tb_aggregate()
 
     def _toggle_pause(self):
         p = not self.engine.paused()
         self.engine.set_paused(p)
         self.btn_pause.setText("Fortsetzen" if p else "Anhalten")
-        # Farbe in der Taskleiste sofort umschalten (gelb = angehalten)
-        if self.ex.cfg["taskbarProgress"] and _TB_LAST[2] is not None:
-            taskbar_progress(_TB_LAST[2], _TB_LAST[3], p, bool(_TB_LAST[0] and _TB_LAST[0][3]))
+        # Farbe in der Taskleiste sofort umschalten (gelb = angehalten, bei mehreren: wenn alle angehalten)
+        if getattr(self, "_last", None):
+            self._last["paused"] = p
+        self.ex._tb_aggregate()
 
     def _queue_menu(self, pos):
         it = self.queue.itemAt(pos)
@@ -5808,6 +5827,9 @@ class CopyWindow(QDialog):
         a.setEnabled(row < n - 1)
         a = m.addAction("Ans Ende", lambda: self.engine.move_pending(row, n - 1))
         a.setEnabled(row < n - 1)
+        m.addSeparator()
+        m.addAction(theme_icon("media-playback-start"), "Jetzt parallel starten",
+                    lambda: self.ex.start_parallel(self.engine, row))
         m.addSeparator()
         m.addAction("Aus der Warteschlange entfernen", lambda: self.engine.remove_pending(row))
         m.exec(self.queue.viewport().mapToGlobal(pos))
@@ -5858,10 +5880,9 @@ class CopyWindow(QDialog):
         # „Kopieren – Neo Explorer“ bleibt im Titel: daran erkennt KWin das Fenster für „Immer im Vordergrund“
         self.setWindowTitle(f"{pct} % – {verb} nach {tgt_plain}" + (" (angehalten)" if s["paused"] else "")
                             + " · Kopieren – Neo Explorer")
+        self._last = dict(s, _frac=frac)
         if self.ex.cfg["taskbarProgress"]:
-            left = max(0, s["files_total"] - s["files_done"])
-            taskbar_progress(frac if s["name"] or s["bytes_done"] else None, left, s["paused"],
-                             s.get("errors", 0) > 0)
+            self.ex._tb_aggregate()             # Summe aller laufenden Kopiervorgänge (auch parallele)
         self.head.setText(f"{pct} %" + ("  – angehalten" if s["paused"] else ""))
         tgt = tgt_plain.replace("&", "&amp;").replace("<", "&lt;")
         self.route.setText(f"{verb} nach <b>{tgt}</b>")
@@ -9129,6 +9150,7 @@ class OptionsDialog(QDialog):
         f.addRow("Prüfen:", check("copyVerify", "Nach dem Kopieren prüfen (Prüfsumme von der Platte)"))
         f.addRow("Countdown vor Herunterfahren:", slider("afterDelay", 10, 300, " s", 5))
         f.addRow("", check("afterOnError", "Auch herunterfahren, wenn beim Kopieren Fehler auftraten"))
+        f.addRow("", check("copyParallelAuto", "Aufträge auf anderen Laufwerken gleich parallel starten (statt warten)"))
         f.addRow("Fenster:", check("copyOwnWindow", "Kopierfenster als eigenes Fenster (wird nicht mit Neo Explorer minimiert)"))
         f.addRow("", check("taskbarProgress", "Fortschritt auf dem Neo-Explorer-Symbol in der Taskleiste zeigen"))
         f.addRow("", check("copyOnTop", "Kopierfenster immer im Vordergrund"))
@@ -14673,6 +14695,17 @@ class Explorer(QMainWindow):
             self._run_kio(jobs, move)
             return
         self.engine.kio_direct = self.cfg["kioCopy"]
+        if self.cfg["copyParallelAuto"] and self.engine.busy() and self.engine.current:
+            # andere Platten als der laufende Auftrag → gleich parallel statt warten
+            try:
+                d = lambda p: os.stat(p if os.path.isdir(p) else os.path.dirname(p)).st_dev
+                cur = self.engine.current
+                if not ({d(cur["jobs"][0][0]), d(cur["target"])} & {d(jobs[0][0]), d(target)}):
+                    self.start_parallel(self.engine, -1, {"jobs": jobs, "move": move,
+                                                          "verify": self.cfg["copyVerify"], "target": target})
+                    return
+            except OSError:
+                pass
         self.engine.add(jobs, move, self.cfg["copyVerify"], target)
         if self.engine.pending():
             self.status.setText(f"In die Warteschlange gestellt ({len(self.engine.pending())} wartend)")
@@ -14714,8 +14747,7 @@ class Explorer(QMainWindow):
             taskbar_progress(1.0, 0, False, True)
         else:
             _TB_ERROR[0] = False                   # neuer Auftrag ohne Fehler löst ein altes Rot ab
-            QTimer.singleShot(300, lambda: None if self.engine.busy() or _TB_ERROR[0]
-                              else taskbar_progress(None))
+            QTimer.singleShot(300, lambda: None if _TB_ERROR[0] else self._tb_aggregate())
         if r["done"]:
             self.push_undo(("move" if r["move"] else "copy", list(r["done"])))
             dsts = [d for _s, d in r["done"]]
@@ -14745,11 +14777,84 @@ class Explorer(QMainWindow):
 
     def _tb_error_done(self, *_):
         _TB_ERROR[0] = False
-        if not self.engine.busy():
-            taskbar_progress(None)
+        self._tb_aggregate()
+
+    def _all_copy_windows(self):
+        wins = [self._copy_window] if self._copy_window is not None else []
+        return wins + [cw for _e, cw in getattr(self, "_par", [])]
+
+    def _tb_aggregate(self):
+        """Taskleisten-Fortschritt = alle laufenden Kopiervorgänge zusammen (Haupt + parallel)."""
+        if not self.cfg["taskbarProgress"]:
+            return
+        snaps = []
+        for cw in self._all_copy_windows():
+            try:
+                if cw.engine.busy() and getattr(cw, "_last", None):
+                    snaps.append(cw._last)
+            except RuntimeError:
+                pass
+        if not snaps:
+            if not _TB_ERROR[0]:
+                taskbar_progress(None)
+            return
+        tot = sum(max(1, x["bytes_total"] + x["verify_total"]) for x in snaps)
+        done = sum(x["_frac"] * max(1, x["bytes_total"] + x["verify_total"]) for x in snaps)
+        left = sum(max(0, x["files_total"] - x["files_done"]) for x in snaps)
+        taskbar_progress(done / tot, left, all(x["paused"] for x in snaps),
+                         any(x.get("errors", 0) > 0 for x in snaps))
+
+    def start_parallel(self, engine, row, task=None):
+        """Wartenden Auftrag sofort zusätzlich in einer eigenen Kopier-Maschine mit eigenem Fenster starten."""
+        task = task or engine.take_pending(row)
+        if not task:
+            return False
+        try:
+            def dev(p):
+                p = p if os.path.isdir(p) else os.path.dirname(p)
+                return os.stat(p).st_dev
+            cur = self.engine.current
+            if cur and cur["jobs"] and task["jobs"]:
+                a = {dev(cur["jobs"][0][0]), dev(cur["target"])}
+                b = {dev(task["jobs"][0][0]), dev(task["target"])}
+                if a & b:
+                    self.status.setText("Hinweis: Beide Vorgänge nutzen dieselbe Platte – parallel ist das oft "
+                                        "langsamer als nacheinander")
+        except OSError:
+            pass
+        e = CopyEngine(self)
+        e.kio_direct = self.cfg["kioCopy"]
+        cw = CopyWindow(self, e)
+        cw.after.hide()                       # „Wenn alles fertig ist“ steht nur im Hauptfenster
+        cw.after_label.hide()
+        self._par = getattr(self, "_par", []) + [(e, cw)]
+        e.task_done.connect(self._task_done)
+
+        def finished():
+            def close():
+                try:
+                    cw.hide()
+                    cw.deleteLater()
+                except RuntimeError:
+                    pass
+                self._par = [(x, y) for x, y in self._par if x is not e]
+                e.deleteLater()
+                self._tb_aggregate()
+                self._copy_idle()
+            QTimer.singleShot(150, close)
+        e.finished.connect(finished)
+        e.add(task["jobs"], task["move"], task["verify"], task["target"])
+        QTimer.singleShot(250, cw.show)
+        return True
+
+    def copy_busy(self):
+        return self.engine.busy() or any(e.busy() for e, _cw in getattr(self, "_par", []))
 
     def _copy_idle(self):
-        if not self.engine.busy():
+        if not self.engine.busy() and self.copy_busy():
+            self.copy_window.hide()                 # Hauptauftrag fertig, parallele laufen noch
+            return
+        if not self.copy_busy():
             cw = self._copy_window
             key = cw.after.currentData() if cw is not None else "none"
             self.copy_window.hide()
