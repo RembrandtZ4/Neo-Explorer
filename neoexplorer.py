@@ -71,7 +71,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QColo
 
 APP_NAME = "Neo Explorer"
 APP_ID = "neoexplorer"
-VERSION = "1.3.61"
+VERSION = "1.3.62"
 
 LOCALE = QLocale(QLocale.German, QLocale.Germany)
 MIME_DB = QMimeDatabase()
@@ -3994,6 +3994,16 @@ def doc_info(path):
     return out
 
 
+def name_sort_text(name, is_dir):
+    """Sortierwert für Namen als Text (Qt kann Python-Tupel nicht vergleichen): Ordner zuerst, Groß/Klein egal,
+    Zahlen nach Größe („Datei 2“ vor „Datei 10“), Umlaute wie die Grundbuchstaben."""
+    t = name.casefold()
+    for a, b in (("ä", "a"), ("ö", "o"), ("ü", "u"), ("ß", "ss")):
+        t = t.replace(a, b)
+    t = re.sub(r"\d+", lambda m: m.group().lstrip("0").zfill(16), t)
+    return ("0" if is_dir else "1") + t
+
+
 def perm_string(fi):
     p = fi.permissions()
     bits = [(QFileDevice.ReadOwner, "r"), (QFileDevice.WriteOwner, "w"), (QFileDevice.ExeOwner, "x"),
@@ -7758,7 +7768,7 @@ class ResultsPage(QWidget):
             fi = QFileInfo(p)
             name = QStandardItem(fi.fileName() or p)
             name.setData(p, PATH_ROLE)
-            name.setData((0 if fi.isDir() else 1, fi.fileName().lower()) if not keep_order else i, SORT_ROLE)
+            name.setData(name_sort_text(fi.fileName(), fi.isDir()) if not keep_order else i, SORT_ROLE)
             name.setToolTip(p)
             if self._use_thumb(p):
                 pm = self.ex.thumbs.get(p)
@@ -7788,7 +7798,7 @@ class ResultsPage(QWidget):
             fi = QFileInfo(p)
             name = QStandardItem(e["name"])
             name.setData(p, PATH_ROLE)
-            name.setData((0 if fi.isDir() else 1, e["name"].lower()), SORT_ROLE)
+            name.setData(name_sort_text(e["name"], fi.isDir()), SORT_ROLE)
             name.setToolTip(e["orig"] or p)
             name.setIcon(self.icons.icon(fi))
             od = os.path.dirname(e["orig"]) if e["orig"] else ""
@@ -12012,6 +12022,9 @@ class Explorer(QMainWindow):
                 item.setData(0, LOADED_ROLE, None)
                 self._load_tree_children(item)
                 item.setExpanded(True)
+                pend = getattr(self, "_pending_restore", None)
+                if pend:                       # F5: Unterordner im Netzlaufwerk wieder aufklappen
+                    QTimer.singleShot(0, lambda p=set(pend): self._restore_expanded({("path", x[1]) for x in p}))
             else:
                 item.setExpanded(False)
                 self.connect_network(url)   # Anmeldung abfragen bzw. Fehler zeigen
@@ -13249,18 +13262,25 @@ class Explorer(QMainWindow):
         if not keys:
             return
         todo = set(k for k in keys if k[0] == "path")
+        net_waiting = False
         for _round in range(30):
             done_any = False
             stack = [self.sidebar.topLevelItem(i) for i in range(self.sidebar.topLevelItemCount())]
             while stack:
                 it = stack.pop()
                 k = self._sidebar_key(it)
-                if k in todo and not it.isExpanded() and it.data(0, NET_ROLE) is None:
+                if k in todo and not it.isExpanded():
+                    # auch Netzlaufwerke: sie sind schon verbunden, das Verbinden geht also schnell; ihre
+                    # Unterordner kommen erst danach – dann geht es in _expand_network weiter
+                    if it.data(0, NET_ROLE) is not None and not it.data(0, TREE_ROLE):
+                        net_waiting = True
                     it.setExpanded(True)               # lädt die Unterordner
+                    todo.discard(k)
                     done_any = True
                 stack += [it.child(i) for i in range(it.childCount())]
             if not done_any:
                 break
+        self._pending_restore = todo if (todo and net_waiting) else None
 
     def _sync_sidebar(self, scroll=True):
         """Markierung in der Navigation an den offenen Ordner anpassen. scroll=False: Bildlauf bleibt, wo er ist
