@@ -59,10 +59,11 @@ from pathlib import Path
 from PySide6.QtCore import (QByteArray, QDate, QDateTime, QFileDevice, QFileSystemWatcher, QPoint, QPointF, QRect, QRectF, QCollator, QDir, QEvent, QFileInfo, QItemSelection, QItemSelectionModel, QLocale, QMimeData,
                             QMimeDatabase, QModelIndex, QPersistentModelIndex, QObject, QRunnable, QSettings, QSize, QProcess, QProcessEnvironment, QSortFilterProxyModel, QTime, QTimeZone,
                             QStandardPaths, QStorageInfo, Qt, QThread, QThreadPool, QTimer, QUrl, Signal)
-from PySide6.QtGui import (QAbstractFileIconProvider, QColor, QPainterPath, QDesktopServices, QGuiApplication, QIcon, QImage,
+from PySide6.QtGui import (QAbstractFileIconProvider, QIconEngine, QColor, QPainterPath, QDesktopServices, QGuiApplication, QIcon, QImage,
                            QCursor, QDrag, QWindow, QFont, QFontMetrics, QMouseEvent, QImageReader, QKeySequence, QPainter, QPalette, QPen, QPixmap, QShortcut,
                            QStandardItem, QStandardItemModel)
-from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QColorDialog, QComboBox, QDialog, QDialogButtonBox,
+from PySide6.QtSvg import QSvgRenderer
+from PySide6.QtWidgets import (QAbstractItemView, QStyleOption, QApplication, QCheckBox, QColorDialog, QComboBox, QDialog, QDialogButtonBox,
                                QBoxLayout, QFileIconProvider, QFileSystemModel, QFormLayout, QFrame, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
                                QColumnView, QListView, QListWidget, QListWidgetItem, QGridLayout, QMainWindow, QSizePolicy, QStyle, QMenu, QMessageBox, QPlainTextEdit, QProgressBar, QProgressDialog, QPushButton,
                                QScrollArea, QScrollBar, QSlider, QSpinBox, QSplitter, QStackedWidget, QStyledItemDelegate,
@@ -71,7 +72,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QColo
 
 APP_NAME = "Neo Explorer"
 APP_ID = "neoexplorer"
-VERSION = "1.3.63"
+VERSION = "1.3.64"
 
 LOCALE = QLocale(QLocale.German, QLocale.Germany)
 MIME_DB = QMimeDatabase()
@@ -388,7 +389,7 @@ DEFAULTS = {
     "bgColor": "",              # Hintergrund: "" = Neo11-Standard, "light" = hell, sonst Farbe (#rrggbb)
     "neonoteColors": False,
     "activeProfile": "",        # zuletzt aktiviertes Profil (Optionen ▸ Sichern)     # Akzent und Hintergrund von NeoNote übernehmen
-    "iconTheme": "auto",        # auto | system | win11 | breeze | breeze-dark
+    "iconTheme": "auto",        # auto (Neo11, sonst Win11) | system | neo11 | win11 | breeze | breeze-dark
     "fontSize": 10,
     "density": "normal",        # compact | normal | spacious
     "sidebarGap": 16,
@@ -1436,6 +1437,15 @@ def find_win11_theme(light):
     return sorted(pick, key=len)[0]
 
 
+def find_neo11_theme(light):
+    """Flache Neo11-Symbole (aus Neo11-Icons, install-neo11.sh): „Neo11“ für helle, „Neo11-Dark“ für dunkle Flächen."""
+    themes = installed_icon_themes()
+    for t in (("Neo11", "Neo11-Dark") if light else ("Neo11-Dark", "Neo11")):
+        if t in themes:
+            return t
+    return None
+
+
 def neo_nav_default():
     """Wahl aus Neo Settings (~/.config/neo11-icons.conf, Schlüssel navigation=neo11) als Vorgabe übernehmen."""
     try:
@@ -1508,7 +1518,7 @@ class ThemeFiles:  # noqa: D101
         try:
             with open(self._cache_file(theme)) as f:
                 data = json.load(f)
-            if data.get("v") != 1 or data.get("sig") != self._signature(data.get("bases", [])):
+            if data.get("v") != 2 or data.get("sig") != self._signature(data.get("bases", [])):
                 return False
             self.files = {k: [tuple(x) for x in v] for k, v in data["files"].items()}
             return True
@@ -1521,7 +1531,7 @@ class ThemeFiles:  # noqa: D101
             os.makedirs(os.path.dirname(fn), exist_ok=True)
             bases = getattr(self, "_used", [])
             with open(fn + ".tmp", "w") as f:
-                json.dump({"v": 1, "bases": bases, "sig": self._signature(bases), "files": self.files}, f)
+                json.dump({"v": 2, "bases": bases, "sig": self._signature(bases), "files": self.files}, f)
             os.replace(fn + ".tmp", fn)
         except OSError:
             pass
@@ -1565,7 +1575,7 @@ class ThemeFiles:  # noqa: D101
                     elif part == "scalable":
                         size = 512
                     elif part.endswith("-small") and size == 512:
-                        size = 22          # Neo11: kleine Fassung ohne Formatkürzel
+                        size = 31          # Neo11: kleine Fassung ohne Formatkürzel (bis 31 px wie in index.theme)
                 for f in files:
                     if f.endswith((".svg", ".png", ".svgz")):
                         name = f.rsplit(".", 1)[0]
@@ -1588,8 +1598,15 @@ class ThemeFiles:  # noqa: D101
         if not entries:
             self.cache[name] = QIcon()
             return self.cache[name]
-        ic = QIcon()
         entries = sorted(entries)
+        svgs = {sz: path for sz, path, _t in entries if path.endswith(".svg")}
+        if len(svgs) > 1 and len(svgs) == len(entries):
+            # Mehrere SVG-Fassungen (z. B. Neo11: klein ohne Kürzel, groß mit): QIcon.addFile wählt bei SVG nicht
+            # nach Größe, sondern nimmt immer die zuletzt hinzugefügte – deshalb eigene Auswahl je Größe.
+            ic = QIcon(SizedSvgEngine(sorted(svgs.items())))
+            self.cache[name] = ic
+            return ic
+        ic = QIcon()
         if not ICON_PREFS.get("monoSmall"):
             # Win11 hat in 22/24 px oft nur einfarbige Strich-Symbole (z. B. Laufwerke) – die wirken in der
             # Navigation wie leere Kästchen. Gibt es eine farbige Fassung, die einfarbigen weglassen.
@@ -1605,6 +1622,62 @@ class ThemeFiles:  # noqa: D101
         return ic
 
 
+class SizedSvgEngine(QIconEngine):
+    """Symbol aus mehreren SVG-Dateien: je angefragter Größe die kleinste Fassung, die dafür gedacht ist."""
+
+    def __init__(self, entries):
+        super().__init__()
+        self.entries = entries                 # [(größte Größe, Pfad)] aufsteigend
+        _SVG_ENGINES.append(self)              # Python-Objekt am Leben halten (QIcon hält nur den C++-Teil)
+
+    def _path(self, extent):
+        for size, path in self.entries:
+            if extent <= size:
+                return path
+        return self.entries[-1][1]
+
+    def scaledPixmap(self, size, mode, state, scale):
+        w, h = max(1, size.width()), max(1, size.height())
+        path = self._path(min(w, h))
+        key = (path, w, h, int(mode.value if hasattr(mode, "value") else mode), round(scale, 2))
+        pm = _SVG_PIX.get(key)
+        if pm is None:
+            img = QImage(round(w * scale), round(h * scale), QImage.Format_ARGB32_Premultiplied)
+            img.fill(Qt.transparent)
+            r = QSvgRenderer(path)
+            p = QPainter(img)
+            r.render(p)
+            p.end()
+            pm = QPixmap.fromImage(img)
+            pm.setDevicePixelRatio(scale)
+            if mode == QIcon.Disabled:
+                app = QApplication.instance()
+                if app:
+                    pm = app.style().generatedIconPixmap(QIcon.Disabled, pm, QStyleOption())
+            if len(_SVG_PIX) > 3000:
+                _SVG_PIX.clear()
+            _SVG_PIX[key] = pm
+        return pm
+
+    def pixmap(self, size, mode, state):
+        return self.scaledPixmap(size, mode, state, 1.0)
+
+    def paint(self, painter, rect, mode, state):
+        scale = painter.device().devicePixelRatioF() if painter.device() else 1.0
+        painter.drawPixmap(rect, self.scaledPixmap(rect.size(), mode, state, scale))
+
+    def actualSize(self, size, mode, state):
+        return size
+
+    def availableSizes(self, mode=QIcon.Normal, state=QIcon.Off):
+        return [QSize(s, s) for s, _p in self.entries if s < 512]
+
+    def clone(self):
+        return SizedSvgEngine(self.entries)
+
+
+_SVG_ENGINES = []
+_SVG_PIX = {}
 _MONO_CACHE = {}
 _MONO_COLORS = {"363636", "dedede", "f2f2f2", "ffffff", "000000", "fff", "000"}
 
@@ -8797,10 +8870,12 @@ class OptionsDialog(QDialog):
         if not have_nn:
             nn.setToolTip("NeoNote-Einstellungen nicht gefunden")
         f.addRow("", nn)
-        f.addRow("Symbole:", combo("iconTheme", [("auto", "Automatisch (Win11, wenn installiert)"), ("system", "Wie das System"),
-                                                ("win11", "Win11"), ("breeze", "Breeze"), ("breeze-dark", "Breeze Dark")]))
+        f.addRow("Symbole:", combo("iconTheme", [("auto", "Automatisch (Neo11, sonst Win11, wenn installiert)"), ("system", "Wie das System"),
+                                                ("neo11", "Neo11 (flach)"), ("win11", "Win11"), ("breeze", "Breeze"), ("breeze-dark", "Breeze Dark")]))
         found = [t for t in installed_icon_themes() if t.lower().startswith("win11")]
-        f.addRow("", dim(f"Aktiv: {QIcon.themeName()}   ·   Win11 gefunden: {', '.join(found) if found else 'nein'}"))
+        neo = [t for t in ("Neo11", "Neo11-Dark") if icon_theme_installed(t)]
+        f.addRow("", dim(f"Aktiv: {QIcon.themeName()}   ·   Neo11 gefunden: {'ja' if neo else 'nein (Neo11-Icons ▸ install-neo11.sh)'}"
+                         f"   ·   Win11 gefunden: {', '.join(found) if found else 'nein'}"))
         f.addRow("", check("neoNavIcons", "Eigene Neo11-Navigationssymbole statt Symbolpaket"))
         f.addRow("", check("monoSmallIcons", "Kleine Symbole als einfarbige Striche (Win11), statt farbig"))
         f.addRow("Neo11-Dateisymbole:", check("neoMediaIcons", "Audio und Video (blau, mit Formatkürzel)"))
@@ -12850,9 +12925,10 @@ class Explorer(QMainWindow):
         app.setFont(f)
 
         win11 = find_win11_theme(light)
+        neo11 = find_neo11_theme(light)
         wanted = {"system": self.base_icon_theme, "breeze": "breeze", "breeze-dark": "breeze-dark",
-                  "win11": win11 or self.base_icon_theme,
-                  "auto": win11 or ("breeze" if light else self.base_icon_theme)}.get(cfg["iconTheme"], self.base_icon_theme)
+                  "win11": win11 or self.base_icon_theme, "neo11": neo11 or self.base_icon_theme,
+                  "auto": neo11 or win11 or ("breeze" if light else self.base_icon_theme)}.get(cfg["iconTheme"], self.base_icon_theme)
         if wanted and wanted != QIcon.themeName():
             print(f"neoexplorer: Symbolpaket {wanted} (vorher {QIcon.themeName()})", file=sys.stderr)
             QIcon.setThemeName(wanted)

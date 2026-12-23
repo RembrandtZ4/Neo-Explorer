@@ -27,6 +27,7 @@ Written in Python with PySide6 (Qt 6), German interface.
 - 1.3.16: dropping onto folders works again in the icon views; dragging also starts from anywhere on a selected row/tile
 - 1.3.17: moving files/folders into a folder within the same window works (drop handled by Neo Explorer itself)
 - 1.3.18: much faster start (video player loaded only when needed, folder sizes counted after the window is up, icon theme index cached) and an optional background mode – new windows open instantly, also from „Show in folder“ (Options ▸ Behaviour)
+- 1.3.64: own flat icon set “Neo11” (light yellow, almost square folders, file types with label band, drives, line buttons) from Neo11-Icons is used automatically when installed (`./install-neo11.sh`); Options ▸ Icons: Neo11 / Win11 / Breeze / system
 - 1.3.63: queued copy jobs can be started in parallel right away (own window, taskbar shows the sum, „when done“ waits for all); option to start jobs on other drives in parallel automatically
 - 1.3.62: F5 keeps expanded network drives (and folders in them) open; sorting search results by name works (folders first, numbers by value)
 - 1.3.61: options window all of a piece (no separate dark page area, same glass surface as the main window, translucent fields), now its own window with minimize button and taskbar entry; all small Neo windows follow the same look
@@ -179,6 +180,7 @@ Ein Dateimanager für KDE Plasma, der aussieht und sich bedient wie der Explorer
 - 1.3.16: Ablegen auf Ordner geht in den Symbolansichten wieder; Ziehen startet auch von jeder Stelle einer markierten Zeile/Kachel
 - 1.3.17: Verschieben in einen Ordner im selben Fenster klappt (Ablegen erledigt Neo Explorer selbst)
 - 1.3.18: deutlich schnellerer Start (Video-Wiedergabe erst bei Bedarf, Ordnergrößen nach dem Fensteraufbau, Symbolpaket-Verzeichnis zwischengespeichert) und Hintergrund-Bereitschaft – neue Fenster öffnen sofort, auch über „In Ordner anzeigen“ (Optionen ▸ Verhalten)
+- 1.3.64: eigener flacher Symbolsatz „Neo11“ (hellgelbe, fast eckige Ordner, Dateitypen mit Kürzel-Band, Laufwerke, Strich-Bedienelemente) aus Neo11-Icons wird automatisch genommen, wenn installiert (`./install-neo11.sh`); Optionen ▸ Symbole: Neo11 / Win11 / Breeze / System
 - 1.3.63: wartende Kopieraufträge lassen sich sofort parallel starten (eigenes Fenster, Taskleiste zeigt die Summe, „Wenn alles fertig ist“ wartet auf alle); Option: Aufträge auf anderen Laufwerken automatisch parallel
 - 1.3.62: F5 lässt aufgeklappte Netzlaufwerke (und Ordner darin) offen; Sortieren der Suchergebnisse nach Name geht (Ordner zuerst, Zahlen nach Größe)
 - 1.3.61: Optionen-Fenster aus einem Guss (keine eigene dunkle Seitenfläche, dieselbe Glasfläche wie das Hauptfenster, durchscheinende Felder), jetzt eigenes Fenster mit Minimieren-Knopf und Taskleisten-Eintrag; alle kleinen Neo-Fenster ziehen mit
